@@ -1,0 +1,36 @@
+{
+  "id": "pocket.components.studyday",
+  "name": "课业速览",
+  "source": "pocket.components",
+  "version": "0.1.1",
+  "kind": "declarative",
+  "api": {"min": 5, "max": 5},
+  "requires": {
+    "schedule.next": ">=1.0.0 <2.0.0",
+    "study.assignments": ">=1.0.0 <2.0.0"
+  },
+  "permissions": ["schedule.next.read", "study.assignments.read"],
+  "network": [],
+  "cards": [
+    {
+      "id": "day",
+      "title": "课业速览",
+      "view": "views/day.json",
+      "settings": {
+        "version": 1,
+        "fields": [
+          {"type": "choice", "id": "first", "label": "优先显示", "default": "course", "options": [
+            {"id": "course", "label": "下一节课"},
+            {"id": "assignment", "label": "待交作业"}
+          ]},
+          {"type": "toggle", "id": "labels", "label": "显示分区标题", "default": "on"},
+          {"type": "toggle", "id": "memo", "label": "显示备忘", "default": "off"},
+          {"type": "text", "id": "note", "label": "备忘内容", "default": "课前检查作业附件。"}
+        ]
+      }
+    }
+  ],
+  "pages": [
+    {"id": "plan", "title": "课业速览", "cards": ["day"]}
+  ]
+}

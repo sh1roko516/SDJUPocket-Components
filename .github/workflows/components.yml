@@ -1,0 +1,109 @@
+name: Official components
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      signed_index:
+        description: Public index.json signed offline for this main revision
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.snapshot.outputs.tag }}
+      prior: ${{ steps.snapshot.outputs.prior }}
+      artifact: snapshot-${{ github.run_attempt }}
+    env:
+      SDJU_COMPONENT_SDK: .sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: sdk
+        run: |
+          revision=$(cat sdk-revision)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: sh1roko516/SDJUPocket-SDK
+          ref: ${{ steps.sdk.outputs.revision }}
+          path: .sdk
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: python3 -B -m unittest discover -s tools -v
+      - id: snapshot
+        name: Build and verify the snapshot
+        env:
+          SIGNED_INDEX: ${{ inputs.signed_index }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            prior=catalog-2
+            history=()
+            if ! grep -qx 'sequence=3' catalog.properties; then
+              prior=$(gh release view --json tagName --jq .tagName)
+              [[ "$prior" =~ ^catalog-[1-9][0-9]*$ ]]
+              gh release download "$prior" --pattern index.json --output "$RUNNER_TEMP/$prior.json"
+              history=(--previous "$RUNNER_TEMP/$prior.json")
+            fi
+            echo "prior=$prior" >> "$GITHUB_OUTPUT"
+            tag=$(printf '%s' "$SIGNED_INDEX" | python3 -B tools/release.py verify --index - "${history[@]}")
+          else
+            tag=$(python3 -B tools/release.py build)
+          fi
+          [[ "$tag" =~ ^catalog-[1-9][0-9]*$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshot-${{ github.run_attempt }}
+          path: dist/${{ steps.snapshot.outputs.tag }}/
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: publish-components
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish only the verified release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          PRIOR: ${{ needs.build.outputs.prior }}
+          ARTIFACT: ${{ needs.build.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^catalog-[1-9][0-9]*$ ]]
+          [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+          gh run download "$GITHUB_RUN_ID" --name "$ARTIFACT" --dir snapshot
+          test -s snapshot/index.json
+          [[ "$PRIOR" =~ ^catalog-[1-9][0-9]*$ ]]
+          previous=$(gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name')
+          while read -r old; do
+            if [[ "$old" =~ ^catalog-[1-9][0-9]*$ ]]; then
+              (( ${PRIOR#catalog-} >= ${old#catalog-} ))
+            fi
+          done <<< "$previous"
+          gh release create "$TAG" snapshot/index.json snapshot/*.sdplugin \
+            --target "$GITHUB_SHA" --title "口袋电机官方组件 · $TAG" --latest \
+            --notes "在「更多 → 个性化 → 扩展管理 → 官方组件」中检查更新。变更说明与权限见已签名的 index.json。"

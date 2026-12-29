@@ -1,0 +1,32 @@
+{
+  "type": "group",
+  "children": [
+    {"type": "ifSetting", "field": "first", "equals": "assignment", "children": [
+      {"type": "ifSetting", "field": "labels", "equals": "on", "children": [
+        {"type": "status", "text": "待交作业"}
+      ]},
+      {"type": "nextAssignment"},
+      {"type": "ifSetting", "field": "compact", "equals": "off", "children": [
+        {"type": "ifSetting", "field": "labels", "equals": "on", "children": [
+          {"type": "status", "text": "下一节课"}
+        ]},
+        {"type": "nextCourse"}
+      ]}
+    ]},
+    {"type": "ifSetting", "field": "first", "equals": "course", "children": [
+      {"type": "ifSetting", "field": "labels", "equals": "on", "children": [
+        {"type": "status", "text": "下一节课"}
+      ]},
+      {"type": "nextCourse"},
+      {"type": "ifSetting", "field": "compact", "equals": "off", "children": [
+        {"type": "ifSetting", "field": "labels", "equals": "on", "children": [
+          {"type": "status", "text": "待交作业"}
+        ]},
+        {"type": "nextAssignment"}
+      ]}
+    ]},
+    {"type": "ifSetting", "field": "memo", "equals": "on", "children": [
+      {"type": "settingText", "field": "note"}
+    ]}
+  ]
+}

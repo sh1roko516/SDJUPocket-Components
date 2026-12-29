@@ -1,0 +1,7 @@
+*.p12
+*.jks
+*.key
+*.pem
+*.dpapi
+*.keystore
+.env*

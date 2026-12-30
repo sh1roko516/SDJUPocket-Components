@@ -39,6 +39,36 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual(2695, current["size"])
         self.assertEqual("b1b45899403b80f62d2352d754f722e0f670152fc050e2ef0ad6e5c1403065e8", current["sha256"])
 
+    def test_plan_rebuilds_unsigned_files_in_isolation_and_rejects_reused_sequence(self):
+        with patch.object(release, "assemble", side_effect=AssertionError("must not touch dist")):
+            report = release.plan(self.sdk)
+        self.assertEqual((2, 4), (report["fromSequence"], report["sequence"]))
+        day, week = report["entries"]
+        self.assertEqual(("upgrade", "0.1.1", "eligible"), (day["action"], day["fromVersion"], day["rollback"]))
+        self.assertEqual([], day["addedPermissions"])
+        self.assertEqual(("add", 6, ["schedule.week.read"]), (week["action"], week["apiMin"], week["addedPermissions"]))
+        self.assertEqual(self.reference["entries"][1]["sha256"], week["sha256"])
+        self.assertIsNone(report["bundled"][0]["restriction"])
+        with self.assertRaisesRegex(ValueError, "bundled preview"):
+            release.check_candidate(self.reference, self.root / "catalog-4.json")
+
+    def test_channels_share_one_asset_but_each_requires_review(self):
+        content = release.METADATA.read_text(encoding="utf-8").replace("entries=2", "entries=3")
+        preview = "\n".join("3." + line[2:] for line in content.splitlines() if line.startswith("1."))
+        preview = preview.replace("channel=stable", "channel=preview")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "channels.properties"
+            path.write_text(content + "\n" + preview, encoding="utf-8")
+            with patch.object(release, "METADATA", path):
+                folder, candidate = release.build(self.sdk, Path(tmp))
+                report = release.changes(self.preview, candidate, self.preview)
+                self.assertEqual(2, len(list(folder.iterdir())))
+                self.assertEqual("preview", report["entries"][2]["channel"])
+                self.assertEqual(report["entries"][0]["file"], report["entries"][2]["file"])
+                path.write_text(content + "\n" + preview.replace("3.apiMin=5", "3.apiMin=6"), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "API mismatch"):
+                    release.plan(self.sdk)
+
     def test_two_independent_packages_and_permissions(self):
         day, week = self.reference["entries"]
         self.assertEqual("pocket.components.studyday", day["id"])

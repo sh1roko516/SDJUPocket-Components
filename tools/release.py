@@ -1,6 +1,7 @@
 """Offline, reproducible package build. Only verify can assemble a publishable snapshot."""
 import argparse
 import base64
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -14,6 +15,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 SDK = Path(os.getenv("SDJU_COMPONENT_SDK", ROOT.parent / "SDJUPocket-SDK")).resolve()
 PIN = "05a15d7af81ac7dc5f6ede5ec42ede6756312c39b8ec2337a0bd1fdebaa4cccd"
+# The bundled catalog keeps its original identity even when tests substitute a future publisher.
+BUNDLED_PIN = PIN
 METADATA = ROOT / "catalog.properties"
 # Catalog 2 was distributed as a preview. 3 was reserved for an offline draft.
 FIRST_RELEASE = 4
@@ -51,15 +54,21 @@ def build(sdk, out):
     require(FIRST_RELEASE <= sequence <= 2**31 - 1, "Sequences 1 through 3 are reserved")
     tag = f"catalog-{sequence}"
     packages = out / tag
+    count = int(fields["entries"])
+    require(1 <= count <= 64, "Expected 1–64 entries")
     packages.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as work:
-        expected = set()
-        for n in range(1, int(fields["entries"]) + 1):
+        built = {}
+        for n in range(1, count + 1):
             item = {k.split(".", 1)[1]: v for k, v in fields.items() if k.startswith(f"{n}.")}
             name = item["file"]
+            version(item["version"])
             slug = name.removesuffix(f"-{item['version']}.sdplugin")
             require(slug != name and re.fullmatch("[a-z][a-z0-9-]*", slug), "Expected slug-version.sdplugin")
-            info = component(sdk, ROOT / "components" / slug, work)
+            # Stable and preview may reference identical bytes. Always check both sets of metadata.
+            if name not in built:
+                built[name] = component(sdk, ROOT / "components" / slug, work)
+            info = built[name]
             require(info["source"] == fields["source"] and info["network"] == [], "Unexpected source or network")
             manifest = json.loads((ROOT / "components" / slug / "manifest.json").read_bytes())
             permissions = item["permissions"].split(",") if item["permissions"] else []
@@ -67,8 +76,7 @@ def build(sdk, out):
             require(info["api"] == {"min": int(item["apiMin"]), "max": int(item["apiMax"])}, "API mismatch")
             for key in ("id", "version", "sha256"):
                 require(info[key] == item[key], f"{slug} {key} mismatch: {info[key]}")
-            require(name not in expected, "Duplicate release asset")
-            expected.add(name)
+        for name, info in built.items():
             (packages / name).write_bytes(Path(info["output"]).read_bytes())
         reference = Path(work) / "unsigned.json"
         subprocess.run(["java", str(sdk / "catalog/SignCatalog.java"), str(METADATA), str(packages),
@@ -153,7 +161,7 @@ def previous_catalog(sequence, previous):
         with previous.open("rb") as file:
             raw = file.read(256 * 1024 + 1)
     old, proof = parse(raw)
-    check_signatures(*proof, PIN)
+    check_signatures(*proof, BUNDLED_PIN if sequence == FIRST_RELEASE else PIN)
     # Expiry disallows new installs. It never erases restrictions on the next release.
     require(old["schema"] == 1 and tag == f"catalog-{old['sequence']}", "Previous tag/index mismatch")
     if sequence > FIRST_RELEASE:
@@ -168,40 +176,139 @@ def version(text):
     return tuple(map(int, parts))
 
 
+@dataclass(frozen=True)
+class Restrictions:
+    minimum: str
+    revoked: frozenset[str]
+
+    def block(self, number):
+        if number in self.revoked:
+            return "revoked"
+        if version(number) < version(self.minimum):
+            return "below-minimum"
+        return None
+
+
 def check_history(old, current):
     """Mirror the host's cross-channel blocks and successor checks."""
     require(old["source"] == current["source"], "Source changed")
     require(current["sequence"] > old["sequence"] and
             int(current["issuedAtMillis"]) >= int(old["issuedAtMillis"]), "Catalog rollback")
-    authors, releases, entries, floors, revoked = {}, {}, {}, {}, {}
+    authors, releases, entries, policies = {}, {}, {}, {}
     for row in current["entries"]:
         slug, number = row["id"], row["version"]
+        version(number)
         key = (slug, row["channel"])
-        require(key not in entries, "Duplicate release channel")
+        require(key not in entries, f"Duplicate release channel: {slug} {row['channel']}")
         entries[key] = row
-        require(authors.setdefault(slug, row["author"]) == row["author"], "Author conflict")
-        require(releases.setdefault((slug, number), row["sha256"]) == row["sha256"], "Version conflict")
-        floors[slug] = max(floors.get(slug, ()), version(row["minSafeVersion"]))
-        revoked.setdefault(slug, set()).update(row["revokedVersions"])
+        require(authors.setdefault(slug, row["author"]) == row["author"], f"Author conflict: {slug}")
+        require(releases.setdefault((slug, number), row["sha256"]) == row["sha256"],
+                f"Version conflict: {slug} {number}")
+        prior_policy = policies.get(slug, Restrictions("0.0.0", frozenset()))
+        minimum = max(prior_policy.minimum, row["minSafeVersion"], key=version)
+        for removed in row["revokedVersions"]:
+            version(removed)
+        revoked = prior_policy.revoked.union(row["revokedVersions"])
         if row["status"] == "revoked":
-            revoked[slug].add(number)
-
-    def blocked(slug, number):
-        return version(number) < floors[slug] or number in revoked[slug]
+            revoked = revoked.union([number])
+        policies[slug] = Restrictions(minimum, revoked)
 
     for row in current["entries"]:
-        require(row["status"] != "active" or not blocked(row["id"], row["version"]), "Blocked active version")
+        require(row["status"] != "active" or not policies[row["id"]].block(row["version"]),
+                f"Blocked active version: {row['id']} {row['version']}")
     for prior in old["entries"]:
         slug, number = prior["id"], prior["version"]
         row = entries.get((slug, prior["channel"]))
-        require(row and row["author"] == prior["author"], "Missing channel or changed author")
+        context = f"{slug} {prior['channel']} {number}"
+        require(row and row["author"] == prior["author"], f"Missing channel or changed author: {context}")
         require(version(row["version"]) >= version(number) and
-                releases.get((slug, number), prior["sha256"]) == prior["sha256"], "Downgrade or changed content")
+                releases.get((slug, number), prior["sha256"]) == prior["sha256"],
+                f"Downgrade or changed content: {context}")
         history = set(prior["revokedVersions"])
         if prior["status"] == "revoked":
             history.add(number)
         require(version(row["minSafeVersion"]) >= version(prior["minSafeVersion"]) and
-                all(blocked(slug, v) for v in history), "Lost revocation history")
+                all(policies[slug].block(v) for v in history), f"Lost revocation history: {context}")
+    return policies
+
+
+def changes(old, current, bundled):
+    """Compute release consequences only after applying the same checks as verify."""
+    policies = check_history(old, current)
+    if bundled is not old:
+        check_history(bundled, current)
+    prior = {(row["id"], row["channel"]): row for row in old["entries"]}
+    statuses = {(row["id"], row["channel"]): row["status"] for row in current["entries"]}
+    changeset = []
+    for row in current["entries"]:
+        slug, channel = row["id"], row["channel"]
+        policy = policies[slug]
+        before = prior.get((slug, channel), {})
+        number = before.get("version")
+        action = "add"
+        if before:
+            action = "keep" if number == row["version"] else "upgrade"
+        rollback = None
+        if before:
+            rollback = policy.block(number)
+            if not rollback and action == "upgrade" and row["status"] == "active":
+                rollback = "eligible"
+        permissions, previous = set(row["permissions"]), set(before.get("permissions", []))
+        changeset.append({
+            "id": slug, "channel": channel, "file": row["file"], "sha256": row["sha256"],
+            "action": action, "fromVersion": number, "version": row["version"],
+            "fromStatus": before.get("status"), "status": row["status"], "reason": row.get("reason"),
+            "fromApiMin": before.get("apiMin"), "apiMin": row["apiMin"],
+            "addedPermissions": sorted(permissions - previous), "removedPermissions": sorted(previous - permissions),
+            "minSafeVersion": policy.minimum, "revokedVersions": sorted(policy.revoked, key=version),
+            "rollback": rollback,
+        })
+    bundled_versions = []
+    for row in bundled["entries"]:
+        # BundledOfficial.restriction also requires an active entry for the bundled channel.
+        state = statuses[row["id"], row["channel"]]
+        restriction = policies[row["id"]].block(row["version"])
+        if not restriction and state != "active":
+            restriction = "channel-" + state
+        bundled_versions.append({"id": row["id"], "version": row["version"], "restriction": restriction})
+    return {"source": current["source"], "fromSequence": old["sequence"], "sequence": current["sequence"],
+            "entries": changeset, "bundled": bundled_versions}
+
+
+def check_candidate(current, previous):
+    old = previous_catalog(current["sequence"], previous)
+    bundled = old if current["sequence"] == FIRST_RELEASE else previous_catalog(FIRST_RELEASE, None)
+    return changes(old, current, bundled)
+
+
+def plan(sdk, previous=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        _, current = build(sdk, Path(tmp))
+        return check_candidate(current, previous)
+
+
+def describe(report):
+    labels = {"eligible": "允许保留旧包回退", "below-minimum": "低于安全下限", "revoked": "已撤回",
+              "channel-delisted": "所在渠道已下架", "channel-revoked": "所在渠道已撤回"}
+    states = {"active": "上架", "delisted": "下架", "revoked": "撤回"}
+    print(f"{report['source']} · 目录 {report['fromSequence']} → {report['sequence']} · 签名前演练")
+    for item in report["entries"]:
+        state = states[item["status"]]
+        if item["fromStatus"] and item["fromStatus"] != item["status"]:
+            state = f"{states[item['fromStatus']]} → {state}"
+        print(f"{item['id']} [{item['channel']}] {item['fromVersion'] or '新增'} → {item['version']} · {state}")
+        if item["reason"]:
+            print(f"  原因 {item['reason']}")
+        print(f"  最低 API {item['fromApiMin'] or '—'} → {item['apiMin']} · 安全下限 {item['minSafeVersion']}"
+              f" · 撤回 {', '.join(item['revokedVersions']) or '无'}")
+        for label, key in [("新增权限", "addedPermissions"), ("移除权限", "removedPermissions")]:
+            if item[key]:
+                print(f"  {label} {', '.join(item[key])}")
+        if item["rollback"]:
+            print(f"  上一版本 {item['fromVersion']} · {labels[item['rollback']]}")
+        print(f"  {item['file']} · SHA-256 {item['sha256']}")
+    for item in report["bundled"]:
+        print(f"内置 {item['id']} {item['version']} · {labels.get(item['restriction'], '未受目录限制')}")
 
 
 def assemble(sdk, out, raw=None, previous=None):
@@ -221,7 +328,7 @@ def assemble(sdk, out, raw=None, previous=None):
                 check_snapshot(*parse(file.read(256 * 1024 + 1)), folder, reference, PIN)
         else:
             current = reference if raw is None else verify(raw, folder, reference)
-            check_history(previous_catalog(current["sequence"], previous), current)
+            check_candidate(current, previous)
 
         target.mkdir(parents=True, exist_ok=True)
         assets = {path.name: path for path in folder.iterdir()}
@@ -241,12 +348,21 @@ def assemble(sdk, out, raw=None, previous=None):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("command", choices=["build", "verify"])
+    cli.add_argument("command", choices=["plan", "build", "verify"])
+    cli.add_argument("--json", action="store_true", help="machine-readable plan")
     cli.add_argument("--sdk", type=Path, default=SDK)
     cli.add_argument("--index", type=Path, help="signed catalog, or - for stdin")
     cli.add_argument("--previous", type=Path, help="latest released catalog-<sequence>.json")
     args = cli.parse_args()
     require((args.command == "verify") == (args.index is not None), "Only verify requires --index")
+    require(not args.json or args.command == "plan", "Only plan accepts --json")
+    if args.command == "plan":
+        report = plan(checked_sdk(args.sdk.resolve()), args.previous)
+        if args.json:
+            print(json.dumps(report, sort_keys=True))
+        else:
+            describe(report)
+        return
     raw = None
     if args.index is not None:
         raw = sys.stdin.buffer.read() if str(args.index) == "-" else args.index.read_bytes()

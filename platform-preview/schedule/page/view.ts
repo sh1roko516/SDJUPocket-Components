@@ -4,8 +4,9 @@ import type { RuleDraft, ScheduleRule, WorkspaceReply } from '@sdjupocket/sdk/sc
 
 export type WeekData = Extract<WorkspaceReply, { op: 'week' }>
 export type CalendarData = Extract<WorkspaceReply, { op: 'calendar' }>
+export type CatalogData = Extract<WorkspaceReply, { op: 'catalog' }>
 export type RulesData = Extract<WorkspaceReply, { op: 'rules' }>
-export interface Week { week: number, weeks: number, version: string }
+export interface Week { week: number, weeks: number, version: string, start?: string, term?: string }
 export type Conflict = { row: number, col: number }
 export type Origin = 'rules' | { lessonId: string, conflict?: Conflict }
 export type Editor = Week & {
@@ -14,6 +15,8 @@ export type Editor = Week & {
   kind: RuleDraft['kind']
   id?: string
   target?: string
+  targetName?: string
+  offset?: number
   day?: number
   first?: number
   last?: number
@@ -21,15 +24,17 @@ export type Editor = Week & {
 export type Detail = Week & { screen: 'detail', lesson: ScheduleCourse, custom?: string, conflict?: Conflict }
 export type RuleInfo = Week & { screen: 'rule' | 'delete', rule: ScheduleRule, origin?: Origin }
 export type View = Week & (
-  | { screen: 'week' | 'failure' | 'rules' }
-  | { screen: 'calendar', month: number, firstWeek: number }
+  | { screen: 'week' | 'failure' }
+  | { screen: 'rules', ruleIds: string[], offset?: number }
+  | { screen: 'course' | 'hideName', name: string, offset: number }
+  | { screen: 'calendar' }
   | { screen: 'conflicts', row: number, col: number }
   | { screen: 'hide' | 'hideAll', lesson: ScheduleCourse, conflict?: Conflict }
   | Editor | RuleInfo | Detail
 )
 
-export function current({ week, weeks, version }: Week): Week {
-  return { week, weeks, version }
+export function current({ week, weeks, version, start, term }: Week): Week {
+  return { week, weeks, version, start, term }
 }
 
 export class NavigationError extends TypeError {}
@@ -50,7 +55,12 @@ export function button(id: string, label: string, hint = ''): PageNode {
   return { id, type: 'button', label: shorten(label), hint: shorten(hint, 160) }
 }
 
-export function frame(view: View, ...sections: PageSection[]): PageFrame {
+export function frame(view: View, ...sections: PageSection[]): Extract<PageFrame, { op: 'render' }> {
   const nested = view.screen !== 'week' && view.screen !== 'failure'
-  return { op: 'render', state: JSON.stringify(view), sections, ...(nested ? { back: 1 as const } : {}) }
+  const [first, ...others] = sections
+  const title = nested ? first.title : '课表'
+  return {
+    op: 'render', title, state: JSON.stringify(view), sections: [{ ...first, title: '' }, ...others],
+    ...(nested ? { back: 1 as const } : {}),
+  }
 }

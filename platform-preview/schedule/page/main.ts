@@ -2,14 +2,14 @@ import { ServiceError, type Context } from '@sdjupocket/sdk'
 import { definePage, type PageEvent, type PageFrame } from '@sdjupocket/sdk/page'
 import { chronological, period } from '../shared'
 import { scheduleWorkspace, type WorkspaceRequest } from '@sdjupocket/sdk/schedule/workspace'
-import { calendar, coordinates, detail, occupied, weekly } from './agenda'
-import { add, change, edit, editor, hide, origin, ruleInfo, rules, submission } from './rules'
+import { calendar, coordinates, currentWeek, detail, occupied, weekly } from './agenda'
+import { add, change, courseInfo, editNamed, edit, editor, hide, origin, ruleInfo, rules, submission } from './rules'
 import { NavigationError, button, check, current, frame, section, shorten, type View, type Week } from './view'
 
 class ReadError extends Error {}
 
 function failure(view: Week, reason: string) {
-  return frame({ ...current(view), screen: 'failure' }, section('failure_view', '', {
+  return frame({ ...current(view), term: undefined, screen: 'failure' }, section('failure_view', '', {
     id: 'message', type: 'text', label: `无法读取第 ${view.week} 周课表`, hint: reason,
   }, button('retry', '重试'), button('rules', '课表规则'), { id: 'first', type: 'button', label: '返回第 1 周', enabled: view.week > 1 ? 1 : 0 }))
 }
@@ -22,15 +22,17 @@ async function render(ctx: Context, event: PageEvent): Promise<PageFrame> {
   const back = target === '@back' || target === 'back'
   const original = current(view)
   let reading = week
-  async function read(request: WorkspaceRequest) {
-    const reply = await ctx.call(scheduleWorkspace, request)
+  let readingWeeks = weeks
+  async function read(request: WorkspaceRequest, useTerm = true) {
+    const reply = await ctx.call(scheduleWorkspace, { ...(useTerm && view.term && { term: view.term }), ...request })
     if (reply.op === 'error') throw new ReadError(reply.message)
     return reply
   }
-  async function load(number: number, refresh = false) {
+  async function load(number: number, refresh = false, term = screen === 'failure' ? undefined : view.term) {
     reading = number
-    const reply = await read(refresh ? { op: 'week', week: number, refresh } : { op: 'week', week: number })
+    const reply = await read({ op: 'week', week: number, ...(term && { term }), ...(refresh && { refresh }) }, false)
     check(reply.op === 'week')
+    readingWeeks = reply.data.weeks
     return reply
   }
   async function list() {
@@ -38,31 +40,57 @@ async function render(ctx: Context, event: PageEvent): Promise<PageFrame> {
     check(reply.op === 'rules')
     return reply
   }
+  async function showChoices(offset: number, index?: number) {
+    const reply = await list()
+    if (reply.version !== version) return rules(view, reply, '规则已变化，请重新选择。')
+    const choices = await read({ op: 'catalog', week, offset })
+    check(choices.op === 'catalog')
+    if (choices.version !== version) return rules(view, reply, '课程目录已变化，请重新选择。')
+    if (index === undefined) return rules(view, reply, '', choices)
+    const name = choices.names[index]
+    check(name)
+    return courseInfo(view, name, offset)
+  }
   async function mutate(request: WorkspaceRequest) {
     check((await read(request)).op === 'saved')
   }
   try {
     if (target === '' || target === '@refresh' || target === '@tick' || target === 'retry' || target === 'first') {
-      return weekly(await load(target === 'first' ? 1 : week, target === '@refresh' || target === 'retry'))
+      const reply = await load(target === 'first' ? 1 : week, target === '@refresh' || target === 'retry')
+      if (target === '') {
+        const selected = currentWeek(reply.data.start, reply.data.weeks)
+        if (selected !== reply.data.week) return weekly(await load(selected, false, reply.data.terms && reply.data.term))
+      }
+      return weekly(reply)
     }
     if (screen === 'week' && target === 'week' && value !== 'open') {
       check(value === 'next' ? week < weeks : value === 'previous' && week > 1)
       return weekly(await load(week + (value === 'next' ? 1 : -1)))
     }
     if ((screen === 'week' && target === 'week') || screen === 'calendar') {
-      if (screen === 'calendar') {
-        if (back || (target === 'month' && value === 'open')) return weekly(await load(week))
-        if (target === 'calendar') {
-          const [row] = coordinates(value)
-          const number = view.firstWeek + row
-          check(number <= weeks)
-          return weekly(await load(number))
-        }
-        check(target === 'month' && (value === 'next' || value === 'previous'))
+      if (screen === 'calendar' && back) return weekly(await load(week))
+      if (screen === 'calendar' && target === 'calendar') {
+        const number = Number(value)
+        check(Number.isInteger(number) && number >= 1 && number <= weeks)
+        return weekly(await load(number))
       }
       const data = await read({ op: 'calendar', week })
       check(data.op === 'calendar')
-      return calendar(view, data, screen === 'calendar' ? view.month + (value === 'next' ? 1 : -1) : undefined)
+      if (screen === 'week') return calendar(view, data)
+      check(target === 'term' && value !== '' && data.terms)
+      const term = data.terms[Number(value)]
+      check(term)
+      if (term === data.term) return calendar(view, data)
+      try {
+        const selected = await read({ op: 'calendar', week: 1, term })
+        check(selected.op === 'calendar' && selected.term === term)
+        return calendar(view, selected)
+      } catch (error) {
+        if (error instanceof ReadError || error instanceof ServiceError || error instanceof TypeError) {
+          return calendar(view, data, error instanceof ReadError ? error.message : '暂时无法切换学期，请稍后重试。')
+        }
+        throw error
+      }
     }
     if ((screen === 'week' && target === 'grid') || (screen === 'conflicts' && !back)) {
       const [row, col] = screen === 'conflicts' ? [view.row, view.col] : coordinates(value)
@@ -82,11 +110,20 @@ async function render(ctx: Context, event: PageEvent): Promise<PageFrame> {
         if (error instanceof ReadError) return editor(view, fields, error.message)
         throw error
       }
-      if (view.id) return rules(view, await list(), '规则已更新')
+      if (view.id || view.targetName) return rules(view, await list(), '规则已更新')
       return weekly(await load(week), '规则已保存')
+    }
+    if (screen === 'rules' && /^enabled_\d+$/.test(target)) {
+      const id = view.ruleIds[Number(target.slice(8))]
+      check(id && (value === '1' || value === '0'))
+      await mutate({ op: 'toggle', id, week, version })
+      return rules(view, await list())
     }
     check(value === '')
     if (back) {
+      if (screen === 'course') return await showChoices(view.offset)
+      if (screen === 'hideName') return courseInfo(view, view.name, view.offset)
+      if (screen === 'editor' && view.targetName) return courseInfo(view, view.targetName, view.offset ?? 0)
       if (screen === 'hide' || screen === 'hideAll') return detail({ ...view, screen: 'detail' })
       if (screen === 'delete') return ruleInfo({ ...view, screen: 'rule' })
       if (screen === 'editor' && view.id) {
@@ -106,6 +143,7 @@ async function render(ctx: Context, event: PageEvent): Promise<PageFrame> {
           return detail({ ...original, screen: 'detail', lesson, custom, conflict: source.conflict })
         }
       }
+
       if (screen === 'detail' && view.conflict) {
         const reply = await load(week)
         if (reply.version !== version) return weekly(reply, '课表已变化，请重新选择。')
@@ -138,11 +176,30 @@ async function render(ctx: Context, event: PageEvent): Promise<PageFrame> {
     }
     if (screen === 'rules') {
       if (target === 'add') return add(view, 1, 1, 1, 'rules')
+      if (target === 'pick') return view.offset !== undefined ? rules(view, await list()) : await showChoices(0)
+      if (view.offset !== undefined && target === 'more') return await showChoices(view.offset + 12)
+      if (view.offset !== undefined && target === 'prev') return await showChoices(view.offset - 12)
+      if (view.offset !== undefined && /^course_\d+$/.test(target)) {
+        return await showChoices(view.offset, Number(target.slice(7)))
+      }
       check(/^rule_\d+$/.test(target))
       const reply = await list()
       const rule = reply.rules[Number(target.slice(5))]
       if (!rule || reply.version !== version) return rules(view, reply, '规则已变化，请重新选择。')
       return ruleInfo({ ...original, screen: 'rule', rule })
+    }
+    if (screen === 'course') {
+      if (target === 'hide_all') return courseInfo(view, view.name, view.offset, true)
+      if (target === 'edit_all') {
+        const reply = await list()
+        if (reply.version !== version) return rules(view, reply, '规则已变化，请重新选择。')
+        const rule = reply.rules.find(item => item.target === view.name && item.kind === 'editAll')
+        return rule ? change({ ...original, screen: 'rule', rule }) : editNamed(view, view.name, view.offset)
+      }
+    }
+    if (screen === 'hideName' && target === 'confirm') {
+      await mutate({ op: 'save', week, version, rule: { kind: 'hideAll', targetName: view.name, weeks: [] } })
+      return rules(view, await list(), '已隐藏，可在规则中恢复')
     }
     if (screen === 'rule') {
       if (target === 'change') return change(view)
@@ -157,10 +214,10 @@ async function render(ctx: Context, event: PageEvent): Promise<PageFrame> {
       return rules(view, await list(), '规则已删除')
     }
   } catch (error) {
-    if (error instanceof ReadError) return failure({ ...original, week: reading }, error.message)
+    if (error instanceof ReadError) return failure({ ...original, week: reading, weeks: readingWeeks }, error.message)
     if (error instanceof ServiceError || error instanceof SyntaxError ||
         (error instanceof TypeError && !(error instanceof NavigationError))) {
-      return failure({ ...original, week: reading }, '请在插件设置中检查课表服务和课程来源，试读成功后重试。')
+      return failure({ ...original, week: reading, weeks: readingWeeks }, '请在插件设置中检查课表服务和课程来源，试读成功后重试。')
     }
     throw error
   }

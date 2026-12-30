@@ -1,5 +1,5 @@
 import type { ScheduleCourse, ScheduleReply } from '@sdjupocket/sdk/schedule'
-import { chronological } from '../shared'
+import { chronological, unusualTime } from '../shared'
 import { checkRules, type RuleDraft, type ScheduleRule, type WorkspaceRequest } from '@sdjupocket/sdk/schedule/workspace'
 import { fits, ScheduleError, type RuleBook } from './storage'
 
@@ -10,14 +10,18 @@ export function applyRules(raw: ScheduleReply, rules: ScheduleRule[]) {
   const custom: Record<string, string> = Object.create(null)
   const active = rules.filter(rule => rule.enabled && (!rule.weeks.length || rule.weeks.includes(raw.week)))
   for (const original of raw.courses) {
+    const time = unusualTime(original)
     const matches = active.filter(r => r.target === original.name && (r.day === undefined ||
       (r.day === original.day && r.first === original.first && r.last === original.last &&
-       r.targetTeacher === original.teacher && r.targetRoom === original.room)))
+       r.targetTeacher === original.teacher && r.targetRoom === original.room &&
+       (r.targetStartTime ? r.targetStartTime + '-' + r.targetEndTime : '') === time)))
     if (matches.some(r => r.kind === 'hide' || r.kind === 'hideAll')) continue
     // One occurrence takes precedence over a semester-wide edit. All targets use the
     // original name and period, so renames and replacing the provider never retarget a rule.
     const change = (matches.find(r => r.kind === 'edit') ?? matches.find(r => r.kind === 'editAll'))?.course
-    courses.push(change ? { ...original, name: change.name, room: change.room, teacher: change.teacher } : original)
+    courses.push(change ? {
+      ...original, name: change.name, room: change.room || original.room, teacher: change.teacher || original.teacher,
+    } : original)
   }
 
   const reserved = new Set(raw.courses.map(c => c.id))
@@ -29,13 +33,17 @@ export function applyRules(raw: ScheduleReply, rules: ScheduleRule[]) {
     custom[id] = rule.id
     courses.push({ ...rule.course, id })
   }
-  return { data: { ...raw, courses: courses.sort(chronological) }, custom }
+  // Raw whole-term totals are never a correct summary after editing. Only
+  // the calendar operation may expose the adjusted daily counts.
+  const { counts: _rawCounts, catalog: _catalog, ...metadata } = raw
+  return { data: { ...metadata, courses: courses.sort(chronological) }, custom }
 }
 
 function matchingScope(entry: ScheduleRule, other: ScheduleRule) {
   return entry.kind !== 'add' && entry.kind === other.kind && entry.target === other.target &&
     entry.day === other.day && entry.first === other.first && entry.last === other.last &&
     entry.targetTeacher === other.targetTeacher && entry.targetRoom === other.targetRoom &&
+    entry.targetStartTime === other.targetStartTime && entry.targetEndTime === other.targetEndTime &&
     entry.weeks.join() === other.weeks.join()
 }
 
@@ -50,9 +58,12 @@ function materialize(raw: ScheduleReply, rules: ScheduleRule[], draft: RuleDraft
   if (kind === 'add') return { ...base, course }
 
   const original = raw.courses.find(c => c.id === draft.target)
-  if (!old && !original) throw new ScheduleError('课程已变化，请重新打开课程详情。')
-  const target = old?.target ?? original?.name
+  if (!old && !original && !draft.targetName) throw new ScheduleError('课程已变化，请重新打开课程详情。')
+  const target = old?.target ?? original?.name ?? draft.targetName
+  const timing = old ?? (original && unusualTime(original) ?
+    { targetStartTime: original.startTime, targetEndTime: original.endTime } : undefined)
   const slot = kind === 'hideAll' || kind === 'editAll' ? {} : {
+    ...(timing?.targetStartTime && { targetStartTime: timing.targetStartTime, targetEndTime: timing.targetEndTime }),
     targetRoom: old?.targetRoom ?? original?.room, targetTeacher: old?.targetTeacher ?? original?.teacher,
     day: old?.day ?? original?.day, first: old?.first ?? original?.first, last: old?.last ?? original?.last,
   }

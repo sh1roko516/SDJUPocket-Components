@@ -2,10 +2,10 @@ import { definePlugin, serve, ServiceError, type Context } from '@sdjupocket/sdk
 import {
   scheduleService, scheduleSource, type ScheduleCourse, type ScheduleReply, type ScheduleRequest,
 } from '@sdjupocket/sdk/schedule'
-import { chronological, summary, trial } from '../shared'
+import { chronological, summary, trial, unusualTime } from '../shared'
 import { scheduleWorkspace, type WorkspaceReply, type WorkspaceRequest } from '@sdjupocket/sdk/schedule/workspace'
 import { applyRules, editRules } from './rules'
-import { cacheWeek, fits, loadCache, loadRules, saveRules, ScheduleError } from './storage'
+import { type Archive, cacheWeek, fits, loadCache, loadRules, saveRules, ScheduleError } from './storage'
 
 function combine(replies: ScheduleReply[]): ScheduleReply {
   const [term] = replies
@@ -17,7 +17,7 @@ function combine(replies: ScheduleReply[]): ScheduleReply {
     }
     for (const course of reply.courses) {
       const { name, teacher, room, day, first, last } = course
-      const key = JSON.stringify([day, first, last, name, teacher, room])
+      const key = JSON.stringify([day, first, last, name, teacher, room, unusualTime(course)])
       if (!unique.has(key)) unique.set(key, course)
     }
   }
@@ -37,7 +37,15 @@ function combine(replies: ScheduleReply[]): ScheduleReply {
     do { id = 'merged_' + ++serial } while (reserved.has(id))
     return { ...course, id }
   })
-  return { ...term, courses: courses.sort(chronological) }
+  if (replies.length === 1) return { ...term, courses: courses.sort(chronological) }
+  // A single source's counts are not the totals of a union. Offer only terms every
+  // participating source can serve and count each merged week once it is available.
+  const catalog = [...new Set(replies.flatMap(item => item.catalog ?? []))]
+  const terms = term.terms?.filter(name => replies.every(item => item.terms?.includes(name)))
+  return {
+    term: term.term, start: term.start, weeks: term.weeks, week: term.week, courses: courses.sort(chronological),
+    ...(terms?.length && { terms }), ...(catalog.length && { catalog }),
+  }
 }
 
 async function read(ctx: Context, query: ScheduleRequest): Promise<ScheduleReply> {
@@ -47,6 +55,12 @@ async function read(ctx: Context, query: ScheduleRequest): Promise<ScheduleReply
     replies.push(await ctx.callSource(scheduleSource, source, query))
   }
   return combine(replies)
+}
+
+function courseNames(archive: Archive) {
+  const names = new Set(archive.catalog)
+  for (const row of archive.rows) for (const course of row.courses) names.add(course.name)
+  return [...names].sort().slice(0, 300)
 }
 
 type Activation = Awaited<ReturnType<Context['activation']>>
@@ -60,20 +74,30 @@ async function workspace(ctx: Context, query: WorkspaceRequest, activation: Acti
   }
   if (activation === 'trial') {
     if (query.op !== 'week') throw new ScheduleError('试读仅支持读取原始周课表。')
-    const data = await read(ctx, { week })
+    const { counts: _counts, terms: _terms, catalog: _catalog, ...data } = await read(ctx, { week })
     return { op: 'week', data, version: 'trial', cache: false, custom: {} }
   }
 
   const source = await ctx.sourceRevision(scheduleSource)
   const book = await loadRules(ctx)
   let archive = await loadCache(ctx, source)
-  let row = archive?.rows.find(item => item.week === week)
+  const active = archive?.rows[0]
+  const switching = !!query.term && query.term !== active?.term
+  let row = switching ? undefined : archive?.rows.find(item => item.week === week)
   const stale = '课表或规则已变化，请重新打开后再修改。'
+  if (switching && !active?.terms?.includes(query.term!)) throw new ScheduleError('来源或学期已变化，请重新读取课表。')
   const cache = !!row && !(query.op === 'week' && query.refresh)
   if (!archive || !row || !cache) {
     if (mutation) throw new ScheduleError(stale)
-    row = scheduleService.reply(await read(ctx, { week }), { week })
-    archive = await cacheWeek(ctx, source, archive, row)
+    // Single-term providers built with an older SDK accept only {week}. Optional
+    // fields are forwarded exclusively for a multi-term source or an explicit choice.
+    const term = query.term ?? (active?.terms ? active.term : undefined)
+    const refresh = query.op === 'week' && query.refresh
+    const request: ScheduleRequest = term ? { week, term, ...(refresh && { refresh }) } : { week }
+    const { catalog, ...raw } = await read(ctx, request)
+    row = scheduleService.reply(raw, request)
+    // A refresh of a multi-term source invalidates its complete cached semester.
+    archive = await cacheWeek(ctx, source, refresh && row.terms ? undefined : archive, row, catalog)
   }
 
   const { term, start, weeks } = row
@@ -81,6 +105,9 @@ async function workspace(ctx: Context, query: WorkspaceRequest, activation: Acti
   const rules = book.terms[start] ?? []
   if (mutation) {
     if (query.version !== version) throw new ScheduleError(stale)
+    if (query.op === 'save' && query.rule.targetName && !courseNames(archive).includes(query.rule.targetName)) {
+      throw new ScheduleError('课程目录已变化，请重新选择。')
+    }
     const updated = editRules(book, row, query)
     // A newly read week can already exceed the budget because of older custom courses.
     // Never block incremental recovery by disabling or removing those rules.
@@ -97,9 +124,25 @@ async function workspace(ctx: Context, query: WorkspaceRequest, activation: Acti
     await saveRules(ctx, updated)
     return { op: 'saved' }
   }
+  if (query.op === 'catalog') {
+    const names = courseNames(archive)
+    const offset = query.offset
+    if (offset > names.length) throw new ScheduleError('课程目录已变化，请重新选择。')
+    return { op: 'catalog', version, names: names.slice(offset, offset + 12), offset, total: names.length }
+  }
   if (query.op === 'rules') return { op: 'rules', version, weeks, rules }
   if (query.op === 'calendar') {
+    const { terms, counts: rawCounts } = archive.rows[0]
     const counts: (number[] | null)[] = Array(weeks).fill(null)
+    rawCounts?.forEach((raw, index) => {
+      // From totals alone we cannot know if a hidden course originally met that week.
+      // Leave the week uncounted until we can apply the rules to its actual lessons.
+      const effective = rules.filter(rule => rule.enabled && (!rule.weeks.length || rule.weeks.includes(index + 1)))
+      if (effective.some(rule => rule.kind === 'hideAll' || rule.kind === 'hide')) return
+      const days = [...raw]
+      for (const rule of effective) if (rule.kind === 'add' && rule.course) days[rule.course.day - 1]++
+      if (days.reduce((sum, day) => sum + day, 0) <= 20) counts[index] = days
+    })
     for (const item of archive.rows) {
       const { courses } = applyRules(item, rules).data
       if (courses.length > 20) continue
@@ -107,7 +150,7 @@ async function workspace(ctx: Context, query: WorkspaceRequest, activation: Acti
       for (const course of courses) days[course.day - 1]++
       counts[item.week - 1] = days
     }
-    return { op: 'calendar', term, start, weeks, counts }
+    return { op: 'calendar', term, start, weeks, counts, ...(terms && { terms }) }
   }
   const result = applyRules(row, rules)
   if (result.data.courses.length > 20) throw new ScheduleError('本周超过 20 次课，请减少课程来源或调整规则。')
@@ -117,10 +160,22 @@ async function workspace(ctx: Context, query: WorkspaceRequest, activation: Acti
 async function weekly(ctx: Context, query: ScheduleRequest): Promise<ScheduleReply> {
   const activation = await ctx.activation()
   // Nested trial calls may query upstream providers, never read or write local storage.
-  if (activation === 'trial') return read(ctx, query)
-  const result = await workspace(ctx, { op: 'week', week: query.week }, activation)
+  if (activation === 'trial') {
+    const { counts, terms, catalog, ...data } = await read(ctx, query)
+    return data
+  }
+  // A read-only consumer may inspect another semester without replacing the
+  // semester currently selected in the editable workspace.
+  if (query.term) {
+    const raw = await read(ctx, query)
+    const book = await loadRules(ctx)
+    return applyRules(raw, book.terms[raw.start] ?? []).data
+  }
+  const result = await workspace(ctx, { op: 'week', ...query }, activation)
   if (result.op !== 'week') throw new TypeError('Invalid weekly reply')
-  return result.data
+  // Preserve the exact shape expected by the original read-only service clients.
+  const { terms: _choices, ...data } = result.data
+  return data
 }
 
 export const invoke = definePlugin({

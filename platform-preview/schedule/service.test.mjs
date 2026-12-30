@@ -43,9 +43,9 @@ function host() {
       if (op === 'sourceRevision') return ok(state.revision)
       if (op === 'sources') return ok(JSON.stringify([state.revision]))
       assert.equal(op, 'call')
-      const { week } = JSON.parse(payload)
-      state.calls.push(week)
-      return ok(JSON.stringify(state.raw(week)))
+      const query = JSON.parse(payload)
+      state.calls.push(query.week)
+      return ok(JSON.stringify(state.raw(query.week, query)))
     })
     assert.ok(Buffer.byteLength(result) <= 4096)
     state.data = pending
@@ -167,4 +167,104 @@ test('跨分块长中文与表情保真，坏缓存可重读、坏规则不得�
   app.data.set('rules0', 'broken')
   assert.equal((await app.ask(view())).op, 'error')
   assert.equal(app.data.get('rules0'), 'broken')
+})
+
+test('学校来源的整学期统计与本地规则一致，切换成功才改变默认学期，刷新沿用选中学期', async () => {
+  const app = host()
+  const terms = ['2026-2027学年第2学期', '2026-2027学年第1学期']
+  const [spring, autumn] = terms
+  const calls = []
+  app.raw = (week, query) => {
+    const term = query.term ?? autumn
+    calls.push(query)
+    const counts = Array(18).fill([1, 0, 0, 0, 0, 0, 0])
+    return {
+      ...original(week, [math]), term, terms, counts,
+      start: term === spring ? '2027-02-22' : '2026-09-14',
+    }
+  }
+  const first = await app.ask(view())
+  assert.equal(first.data.term, autumn)
+  assert.deepEqual(first.data.terms, terms)
+  assert.equal(first.data.counts, undefined)
+  assert.deepEqual(calls, [{ week: 1 }])
+  await app.save(add())
+  const before = await app.ask(calendar)
+  assert.deepEqual(before.counts[0], [1, 1, 0, 0, 0, 0, 0])
+  assert.deepEqual(before.counts[2], [1, 1, 0, 0, 0, 0, 0])
+  assert.deepEqual(before.counts[17], [1, 0, 0, 0, 0, 0, 0])
+  assert.equal((await app.ask({ ...calendar, term: '不存在' })).op, 'error')
+  assert.equal((await app.ask(calendar)).term, autumn)
+  assert.equal((await app.ask({ week: 1, term: spring }, 'none', service)).term, spring)
+  assert.equal((await app.ask(calendar)).term, autumn)
+  assert.equal((await app.ask({ ...calendar, term: spring })).term, spring)
+  const next = await app.ask(view(4))
+  assert.equal(next.data.term, spring)
+  assert.deepEqual(calls.at(-1), { week: 4, term: spring })
+  assert.equal((await app.ask(view())).data.courses.length, 1)
+  await app.ask({ ...view(), refresh: true })
+  assert.deepEqual(calls.at(-1), { week: 1, term: spring, refresh: true })
+  assert.equal((await app.ask(view(4))).cache, false)
+  await app.ask({ ...calendar, term: autumn })
+  assert.equal((await app.ask(view())).data.courses.length, 2)
+  await app.save({ ...hide, kind: 'hideAll', weeks: [] }, 'button')
+  const after = await app.ask(calendar)
+  assert.equal(after.counts[0][0], 0)
+  assert.equal(after.counts[1], null)
+  await app.ask(view(2))
+  assert.equal((await app.ask(calendar)).counts[1][0], 0)
+  app.revision = 'd'.repeat(64)
+  app.raw = (week, query) => {
+    assert.deepEqual(query, { week })
+    return original(week, [math])
+  }
+  assert.equal((await app.ask({ ...calendar, term: autumn })).op, 'error')
+  assert.equal((await app.ask(view())).data.term, '春季')
+  assert.equal((await app.ask({ ...view(), refresh: true })).data.term, '春季')
+})
+
+test('整学期目录保留已隐藏的原始课程，拒绝伪造名称，按名称编辑不抹掉教室和教师', async () => {
+  const app = host()
+  const names = Array.from({ length: 17 }, (_, i) => '课程' + i)
+  const catalog = offset => ({ op: 'catalog', week: 1, offset })
+  app.raw = week => ({ ...original(week, week === 1 ? [] : [math]), catalog: [...names, math.name] })
+  const first = await app.ask(catalog(0))
+  const second = await app.ask(catalog(12))
+  assert.deepEqual([...first.names, ...second.names], [...names, math.name].sort())
+  const rule = { kind: 'hideAll', targetName: '恶意数据', weeks: [] }
+  const forged = await app.ask({ op: 'save', week: 1, version: first.version, rule }, 'button')
+  assert.equal(forged.op, 'error')
+  await app.save({ kind: 'editAll', targetName: math.name, weeks: [], course: { ...art, name: '工科数学' } })
+  assert.deepEqual((await app.ask(view(2))).data.courses[0], { ...math, name: '工科数学' })
+  await app.save({ ...rule, targetName: math.name }, 'button')
+  assert.equal((await app.ask(view(2))).data.courses.length, 0)
+  assert.deepEqual((await app.ask(catalog(0))).names, first.names)
+  app.revision = '1'.repeat(64)
+  app.raw = week => original(week, week === 1 ? [math] : [{ ...art, id: 'a' }])
+  assert.deepEqual((await app.ask(catalog(0))).names, [math.name])
+  await app.ask(view(2))
+  assert.deepEqual((await app.ask(catalog(0))).names, [math.name, art.name].sort())
+})
+
+test('非标准起止时间参与去重、单次隐藏和单次修改，重复课次按真实时刻区分', async () => {
+  const app = host()
+  const late = { ...math, id: 'late', startTime: '08:20', endTime: '11:30' }
+  const middle = { ...math, id: 'middle', startTime: '08:20', endTime: '11:10' }
+  const duplicate = { ...math, id: 'standard', startTime: '08:10', endTime: '11:30' }
+  app.raw = week => original(week, [late, middle, math, duplicate])
+  assert.deepEqual((await app.ask(view())).data.courses, [math, middle, late])
+  await app.save({ ...hide, target: 'middle' }, 'button')
+  assert.deepEqual((await app.ask(view())).data.courses, [math, late])
+  await app.save({ ...edit, target: 'late' })
+  const renamed = (await app.ask(view())).data.courses
+  assert.equal(renamed[0].name, math.name)
+  assert.equal(renamed[1].name, edit.course.name)
+  assert.equal(renamed[1].startTime, late.startTime)
+  assert.equal(renamed[1].endTime, late.endTime)
+  const items = (await app.ask(rules)).rules
+  assert.equal(items[0].targetStartTime, late.startTime)
+  assert.equal(items[1].targetEndTime, middle.endTime)
+  await app.save(hide, 'button')
+  assert.equal((await app.ask(view())).data.courses.length, 1)
+  assert.equal((await app.ask(rules)).rules.length, 3)
 })

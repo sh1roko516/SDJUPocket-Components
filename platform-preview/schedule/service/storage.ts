@@ -93,12 +93,13 @@ export interface Archive {
   source: string
   version: string
   rows: ScheduleReply[]
+  catalog?: readonly string[]
 }
 
 // Repeated lessons normally have the same fields each week. Store one copy of each distinct
 // raw lesson and retain the order of complete weeks. Never persist user edits in this table.
 function pack(archive: Archive) {
-  const { term, start, weeks } = archive.rows[0]
+  const { term, start, weeks, terms, counts } = archive.rows[0]
   const pool: ScheduleCourse[] = []
   const indices = new Map<string, number>()
   const rows = archive.rows.map(({ week, courses }) => [week, ...courses.map(item => {
@@ -109,14 +110,14 @@ function pack(archive: Archive) {
     }
     return indices.get(key)
   })])
-  return { source: archive.source, version: archive.version, term, start, weeks, pool, rows }
+  return { source: archive.source, version: archive.version, catalog: archive.catalog, term, start, weeks, terms, counts, pool, rows }
 }
 
 export async function loadCache(ctx: Context, source: string): Promise<Archive | undefined> {
   try {
     const data = await load(ctx, 'cache', CACHE_KEYS)
     if (data?.source !== source) return
-    const { term, start, weeks, version, pool, rows } = data
+    const { term, start, weeks, terms, counts, version, pool, rows } = data
     if (typeof version !== 'string' || !/^[a-z0-9-]{1,32}$/.test(version) ||
         !Array.isArray(pool) || !Array.isArray(rows) || rows.length < 1 || rows.length > 30) return
     const raw: ScheduleReply[] = []
@@ -125,21 +126,28 @@ export async function loadCache(ctx: Context, source: string): Promise<Archive |
       const [week, ...indices] = row
       if (raw.some(item => item.week === week)) return
       const courses = indices.map(i => Number.isInteger(i) ? pool[i] : null)
-      raw.push(scheduleService.reply({ term, start, weeks, week, courses }))
+      raw.push(scheduleService.reply({ term, start, weeks, week, courses,
+        ...(terms && { terms }), ...(counts && { counts }) }))
     }
-    return { source, version, rows: raw }
+    const { catalog } = data
+    if (catalog !== undefined && (!Array.isArray(catalog) || catalog.length > 300 ||
+        catalog.some((name: unknown) => typeof name !== 'string' || name.length < 1 || name.length > 80 ||
+          name.trim() !== name || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(name)))) return
+    return { source, version, rows: raw, catalog }
   } catch (error) {
     // Invalid cached data is recoverable from the source. Rule corruption is handled separately.
     if (!(error instanceof TypeError || error instanceof SyntaxError)) throw error
   }
 }
 
-export async function cacheWeek(ctx: Context, source: string, previous: Archive | undefined, row: ScheduleReply) {
+export async function cacheWeek(ctx: Context, source: string, previous: Archive | undefined, row: ScheduleReply, catalog?: readonly string[]) {
   const prior = (previous?.rows ?? []).filter(item =>
     item.week !== row.week && item.term === row.term && item.start === row.start && item.weeks === row.weeks)
   // A stale-interaction token, never used in place of the host's authorization checks.
   const version = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12)
-  const archive = { source, version, rows: [row, ...prior] }
+  const cached = previous?.rows[0]
+  const keepCatalog = cached && cached.term === row.term && cached.start === row.start && cached.weeks === row.weeks
+  const archive = { source, version, rows: [row, ...prior], catalog: catalog ?? (keepCatalog ? previous?.catalog : undefined) }
   let parts = chunks(pack(archive))
   while (parts.length > CACHE_KEYS && archive.rows.length > 1) {
     archive.rows.pop()

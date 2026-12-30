@@ -3,7 +3,7 @@
   "kind": "extension",
   "id": "schedule.local",
   "name": "本地课程",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "entry": "main.js",
   "execution": "service@1",
   "dependencies": {},
@@ -14,7 +14,7 @@
     { "key": "teacher", "title": "任课教师（最多 48 字）", "type": "text", "default": "王老师" },
     { "key": "day", "title": "星期几（周一为 1，周日为 7）", "type": "range", "default": "3", "min": 1, "max": 7, "step": 1 },
     { "key": "first", "title": "起始节次", "type": "range", "default": "5", "min": 1, "max": 16, "step": 1 },
-    { "key": "last", "title": "结束节次", "type": "range", "default": "6", "min": 1, "max": 16, "step": 1 }
+    { "key": "last", "title": "结束节次", "type": "range", "default": "5", "min": 1, "max": 16, "step": 1 }
   ],
   "inputs": [],
   "samples": [

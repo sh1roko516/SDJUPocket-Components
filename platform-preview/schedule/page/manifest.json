@@ -3,7 +3,7 @@
   "kind": "extension",
   "id": "page.schedule",
   "name": "课表",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "entry": "main.js",
   "execution": "page@1",
   "dependencies": {},

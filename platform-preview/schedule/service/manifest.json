@@ -1,0 +1,22 @@
+{
+  "format": 4,
+  "kind": "extension",
+  "id": "schedule.service",
+  "name": "课表服务",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "execution": "service@1",
+  "dependencies": {},
+  "permissions": [],
+  "settings": [
+    { "key": "merge", "title": "合并所有来源（关闭后只读第一个）", "type": "toggle", "default": "true" }
+  ],
+  "inputs": [
+    { "capability": "schedule.source@1", "title": "课程来源", "mode": "multiple" }
+  ],
+  "samples": [
+    { "capability": "schedule.service@1", "preview": "按周汇总所选来源，合并重复记录，保留时间冲突的课程" }
+  ],
+  "requires": ["schedule.source@1"],
+  "provides": ["schedule.service@1"]
+}

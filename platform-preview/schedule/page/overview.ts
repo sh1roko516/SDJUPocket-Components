@@ -54,6 +54,7 @@ export async function overview(ctx: OverviewContext, request: OverviewRequest): 
   const elapsed = today - monday
   if (elapsed < 0) {
     const day = [...courses].sort(chronological)[0]?.day
+    if (day === 1) return card(first, request, day, dateLabel(monday) + ' · 开学日预览')
     const preview = day ? ' · 预览 ' + dateLabel(monday + day - 1) : ' · 首周没有课'
     return card(first, request, day ?? 0, dateLabel(monday) + ' 开学' + preview)
   }

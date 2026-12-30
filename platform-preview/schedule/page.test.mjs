@@ -327,6 +327,8 @@ test('概览展示课表服务返回的有效课程，标识冲突与更多课�
 
 test('开学前预览首周首个有课日，结束后不再回显，读取错误不误报空课', async () => {
   const only = { ...week, data: { ...data, courses: [{ ...lesson, day: 3 }] } }
+  const opening = await overview('2027-02-21T15:59:59Z', [[get, week]])
+  assert.equal(opening.subtitle, '2/22 周一 · 开学日预览 · 共 1 门课')
   const before = await overview('2027-02-21T15:59:59Z', [[get, only]])
   assert.match(before.subtitle, /2\/22 周一 开学 · 预览 2\/24 周三/)
   assert.equal(before.rows[0].label, '08:10')

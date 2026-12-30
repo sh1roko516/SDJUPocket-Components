@@ -1,0 +1,17 @@
+{
+  "format": 6,
+  "kind": "extension",
+  "id": "pocket.review",
+  "name": "复习计划",
+  "version": "1.1.0",
+  "entry": "main.js",
+  "execution": "page@1",
+  "dependencies": {},
+  "permissions": ["local.storage"],
+  "requests": [],
+  "settings": [],
+  "inputs": [],
+  "samples": [],
+  "requires": [],
+  "provides": []
+}

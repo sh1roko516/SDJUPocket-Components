@@ -45,6 +45,20 @@ async function act(previous, target, value, ...trace) {
 }
 const initial = () => act(null, '', '', [get, week])
 
+test('缓存提示和刷新失败保留已核对的周课表，缓存版本变化时拒绝回显', async () => {
+  const start = await initial()
+  assert.equal(field(start, 'notice').label, '正在显示本地缓存')
+  const update = { ...get, refresh: true }
+  const fresh = await act(start, 'refresh', '', [update, { ...week, cache: false }])
+  assert.equal(field(fresh, 'notice'), undefined)
+  const failed = [update, { op: 'error', message: '暂时无法同步' }]
+  const fallback = await act(start, 'refresh', '', failed, [get, week])
+  assert.equal(field(fallback, 'notice').label, '刷新失败，正在显示本地缓存')
+  assert.deepEqual(field(fallback, 'grid'), field(start, 'grid'))
+  const stale = await act(start, 'refresh', '', failed, [get, { ...week, version: 'v2' }])
+  assert.equal(field(stale, 'grid'), undefined)
+})
+
 test('教学日历纵向展示完整学期，区分未读、无课和有课，点按教学周跳转', async () => {
   const counts = Array(18).fill(null)
   counts[0] = [1, 0, 0, 0, 0, 0, 0]

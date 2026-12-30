@@ -215,7 +215,7 @@ test('从第一周向前后换周，按学期限制边界，空周保留导航�
   assert.equal(node(first, 'week').hint, '模拟春季学期 · 2/22 - 2/28')
   assert.equal(node(first, 'grid').presentation, 'timetable')
   assert.deepEqual(node(first, 'grid').rows, ['08:10-09:40', '10:00-11:30', '12:30-14:00', '14:20-15:50', '17:30-19:05'])
-  assert.deepEqual(first.sections.flatMap(section => section.nodes.map(n => n.id)), ['refresh', 'rules', 'week', 'grid'])
+  assert.deepEqual(first.sections.flatMap(section => section.nodes.map(n => n.id)), ['refresh', 'rules', 'notice', 'week', 'grid'])
   assert.equal(node(first, 'week').index, 1)
   assert.equal(node(first, 'week').count, 18)
   assert.deepEqual(node(first, 'grid').cells[0], {

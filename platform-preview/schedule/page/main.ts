@@ -214,6 +214,16 @@ async function render(ctx: Context, event: PageEvent): Promise<PageFrame> {
       return rules(view, await list(), '规则已删除')
     }
   } catch (error) {
+    // Ask the service again so that it rechecks the active source, account and term.
+    // Never restore an old frame after revocation or an account change.
+    if (screen === 'week' && target === 'refresh' && (error instanceof ReadError || error instanceof ServiceError)) {
+      try {
+        const cached = await load(week)
+        if (cached.cache && cached.version === version) return weekly(cached, '刷新失败，正在显示本地缓存')
+      } catch (retry) {
+        if (!(retry instanceof ReadError || retry instanceof ServiceError)) throw retry
+      }
+    }
     if (error instanceof ReadError) return failure({ ...original, week: reading, weeks: readingWeeks }, error.message)
     if (error instanceof ServiceError || error instanceof SyntaxError ||
         (error instanceof TypeError && !(error instanceof NavigationError))) {

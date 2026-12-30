@@ -71,6 +71,7 @@ function cells({ data, custom }: WeekData): GridCell[] {
 
 export function weekly(reply: WeekData, notice = ''): PageFrame {
   const { term, start, week, weeks, courses } = reply.data
+  const feedback = notice || (reply.cache ? '正在显示本地缓存' : '')
   const first = monday(start, week)
   const currentDay = (today() - first) / dayMs
   const rows = Array.from({ length: Math.max(times.length, ...courses.map(c => c.last)) }, (_, i) => times[i] ?? '')
@@ -86,7 +87,7 @@ export function weekly(reply: WeekData, notice = ''): PageFrame {
   return {
     ...frame({ ...weekState(reply), screen: 'week' },
       section('toolbar', '', button('refresh', '刷新', reply.cache ? '已读取缓存' : '已读取来源'), button('rules', '规则')),
-      ...(notice ? [section('feedback', '', { id: 'notice', type: 'text', label: shorten(notice) })] : []),
+      ...(feedback ? [section('feedback', '', { id: 'notice', type: 'text', label: shorten(feedback) })] : []),
       section('week_view', '', pager, grid)),
     actions: ['refresh', 'rules'],
   }

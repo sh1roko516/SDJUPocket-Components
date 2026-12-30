@@ -70,7 +70,7 @@ async function workspace(ctx: Context, query: WorkspaceRequest, activation: Acti
   const mutation = 'version' in query
   if (mutation) {
     const form = query.op === 'save' && (query.rule.id || !query.rule.kind.startsWith('hide'))
-    if (activation !== (form ? 'submit' : 'button')) throw new ScheduleError('请在「来源」中开启「允许本地编辑」，再通过课程详情或规则页面确认修改。')
+    if (activation !== (form ? 'submit' : 'button')) throw new ScheduleError('请返回课表插件详情，在「配置课表服务」中开启「允许本地编辑」，再通过课程详情或规则页面确认修改。')
   }
   if (activation === 'trial') {
     if (query.op !== 'week') throw new ScheduleError('试读仅支持读取原始周课表。')

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const now = new Date(2026, 11, 30, 12)
+const now = new Date('2026-12-30T12:00:00+08:00')
 test.beforeEach(t => t.mock.timers.enable({ apis: ['Date'], now }))
 
 const built = new URL('../../dist/schedule/page.schedule/main.js', import.meta.url)
@@ -265,4 +265,109 @@ test('35 门满课表仍显示完整网格及上次教务采集时间，冲突�
   assert.equal(field(detail, 'lesson').label, field(second, 'pick_34').label)
   assert.deepEqual(await act(detail, '@back', '', [get, all]), second)
   assert.deepEqual(await act(second, 'previous_conflicts', '', [get, all]), first)
+})
+
+async function overview(instant, trace, refresh = false) {
+  const { invoke } = await import(`data:text/javascript;base64,${script}#${++invocation}`)
+  const input = {
+    kind: 'subscription', capability: 'local.overview@1', settings: {},
+    payload: JSON.stringify({ now: Date.parse(instant), refresh }),
+  }
+  const result = await invoke(input, text => {
+    const { op, capability, payload } = JSON.parse(text)
+    assert.equal(op, 'call')
+    assert.equal(capability, 'schedule.workspace@1')
+    const [query, reply] = trace.shift()
+    assert.deepEqual(JSON.parse(payload), { op: 'week', ...(refresh && { refresh }), ...query })
+    return JSON.stringify({ ok: true, value: JSON.stringify(reply) })
+  })
+  assert.equal(trace.length, 0)
+  assert.ok(Buffer.byteLength(result) <= 4096)
+  return JSON.parse(result)
+}
+
+test('概览按上海零点跨周，优先使用学校时间，整学期切换后不拼接旧周', async () => {
+  const terms = ['秋季学期', data.term]
+  const selected = { ...week, data: { ...data, terms } }
+  const end = await overview('2027-02-28T15:59:59Z', [[get, selected]])
+  assert.match(end.subtitle, /2\/28 周日 · 第 1 周 · 今天没有课/)
+  assert.deepEqual(end.rows, [])
+  const query = { week: 2, term: data.term }
+  const updatedAt = Date.parse('2027-02-26T08:00:00Z')
+  const lessons = [{ ...lesson, day: 2, id: 'tue' }, { ...lesson, startTime: '08:45', endTime: '11:35' }]
+  const next = { ...week, cache: false, data: { ...data, week: 2, terms, courses: lessons, updatedAt } }
+  const now = '2027-02-28T16:00:00Z'
+  const card = await overview(now, [[get, selected], [query, next]])
+  assert.equal(card.title, '今日课程')
+  assert.equal(card.subtitle, '3/1 周一 · 第 2 周 · 共 1 门课')
+  assert.deepEqual(card.rows, [{ label: '08:45', title: lesson.name, detail: lesson.room }])
+  assert.equal(card.updatedAt, updatedAt)
+  assert.match(card.footer, /本地缓存 · 超过 24 小时未更新/)
+  const changed = { ...next, data: { ...next.data, start: '2027-02-15' } }
+  await assert.rejects(overview(now, [[get, selected], [query, changed]]), TypeError)
+})
+
+test('概览展示课表服务返回的有效课程，标识冲突与更多课次，缺失时间回退到节次', async () => {
+  const courses = [16, 1, 5, 1, 3, 2, 4].map((first, index) => ({
+    ...lesson, id: 'c' + index, first, last: first, name: '课'.repeat(62) + '🌟'.repeat(4),
+  }))
+  const reply = { ...week, cache: false, data: { ...data, courses } }
+  const card = await overview('2027-02-22T09:00:00Z', [[get, reply]], true)
+  assert.equal(card.rows.length, 5)
+  assert.equal(card.rows[0].title, '课'.repeat(62) + '…')
+  assert.equal(card.rows[1].detail, 'A201 · 时间冲突')
+  assert.equal(card.rows[2].label, '10:00')
+  assert.equal(card.footer, '另有 2 次课，请打开课表查看')
+  const only = { ...reply, data: { ...data, courses: [{ ...courses[0], room: '' }] } }
+  const late = await overview('2027-02-22T09:00:00Z', [[get, only]])
+  assert.equal(late.rows[0].label, '第16节')
+  assert.equal(late.rows[0].detail, undefined)
+  assert.equal(late.updatedAt, undefined)
+})
+
+test('开学前预览首周首个有课日，结束后不再回显，读取错误不误报空课', async () => {
+  const only = { ...week, data: { ...data, courses: [{ ...lesson, day: 3 }] } }
+  const before = await overview('2027-02-21T15:59:59Z', [[get, only]])
+  assert.match(before.subtitle, /2\/22 周一 开学 · 预览 2\/24 周三/)
+  assert.equal(before.rows[0].label, '08:10')
+  const ended = await overview('2027-06-27T16:00:00Z', [[get, only]])
+  assert.match(ended.subtitle, /春季学期已结束/)
+  assert.deepEqual(ended.rows, [])
+  const error = { op: 'error', message: '无法读取课程，请检查已选择的课程来源和授权。' }
+  const failed = await overview('2027-03-02T12:00:00Z', [[get, only], [{ week: 2 }, error]])
+  assert.equal(failed.subtitle, error.message)
+  assert.deepEqual(failed.rows, [])
+})
+
+test('周课表和概览在同一上海零点切换到周一', async t => {
+  const instant = '2027-02-28T16:00:00Z'
+  t.mock.timers.setTime(Date.parse(instant))
+  const next = { ...week, data: { ...data, week: 2 } }
+  const trace = () => [[get, week], [{ ...get, week: 2 }, next]]
+  const page = await act(null, '', '', ...trace())
+  assert.equal(field(page, 'grid').activeColumn, 0)
+  assert.equal(field(page, 'grid').columns[0], '今天 / 3/1')
+  assert.match((await overview(instant, trace())).subtitle, /3\/1 周一 · 第 2 周/)
+})
+
+test('概览按实际起始时间排序，同节次首尾相接不冲突，不同节次重叠需标示', async () => {
+  const at = (name, first, startTime, endTime) => ({
+    ...lesson, id: name, name, first, last: first, startTime, endTime,
+  })
+  const courses = [
+    at('午课', 1, '12:00', '13:00'),
+    at('早课', 2, '07:00', '08:10'),
+    { ...lesson, first: 1, last: 1 },
+    at('重叠', 3, '09:30', '10:00'),
+    at('相邻', 1, '13:00', '14:00'),
+  ]
+  const reply = { ...week, data: { ...data, courses } }
+  const card = await overview('2027-02-22T02:00:00Z', [[get, reply]])
+  assert.deepEqual(card.rows.map(({ title, label, detail }) => [title, label, detail]), [
+    ['早课', '07:00', 'A201'],
+    [lesson.name, '08:10', 'A201 · 时间冲突'],
+    ['重叠', '09:30', 'A201 · 时间冲突'],
+    ['午课', '12:00', 'A201'],
+    ['相邻', '13:00', 'A201'],
+  ])
 })

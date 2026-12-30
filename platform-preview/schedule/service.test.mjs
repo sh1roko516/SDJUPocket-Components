@@ -19,16 +19,16 @@ const hide = { kind: 'hide', target: 'math', weeks: [1] }
 
 function host() {
   const state = {
-    revision: 'a'.repeat(64), data: new Map(), calls: [], raw: week => original(week, [math]),
+    revision: 'a'.repeat(64), data: new Map(), calls: [], merge: 'true', raw: week => original(week, [math]),
   }
   state.ask = async (request, action = 'none', capability = workspace) => {
     const payload = JSON.stringify(request)
     assert.ok(Buffer.byteLength(payload) <= 2048)
     const pending = new Map(state.data)
     let count = 0
-    const result = await invoke({ kind: 'call', settings: { merge: 'true' }, capability, payload }, text => {
+    const result = await invoke({ kind: 'call', settings: { merge: state.merge }, capability, payload }, text => {
       assert.ok(++count <= 32)
-      const { op, key, value, capability, payload } = JSON.parse(text)
+      const { op, key, value, capability, payload, cacheOnly } = JSON.parse(text)
       if (action === 'trial') assert.ok(['activation', 'call', 'sources'].includes(op))
       const ok = value => JSON.stringify({ ok: true, value })
       if (op === 'activation') return ok(action)
@@ -45,6 +45,11 @@ function host() {
       assert.equal(op, 'call')
       const query = JSON.parse(payload)
       state.calls.push(query.week)
+      if (cacheOnly !== undefined) {
+        assert.equal(cacheOnly, '1')
+        assert.equal(query.refresh, undefined)
+        if (state.cacheError) return JSON.stringify({ ok: false, error: state.cacheError })
+      }
       return ok(JSON.stringify(state.raw(query.week, query)))
     })
     assert.ok(Buffer.byteLength(result) <= 12288)
@@ -291,4 +296,81 @@ test('35 次课按周缓存，读取其他周不改变采集时间；刷新更�
   assert.equal(refreshed.cache, false)
   assert.equal(refreshed.data.updatedAt, stamp + 1)
   assert.deepEqual(app.calls, [1, 2, 1])
+})
+
+test('概览刷新后进入课表复核已选学期，更新整学期的旧周和日历，保留本地规则', async () => {
+  const app = host()
+  const terms = ['春季', '秋季']
+  let updatedAt = 1800000000000
+  let room = 'A101'
+  const calls = []
+  app.raw = (week, query) => {
+    const term = query.term ?? '秋季'
+    calls.push(query)
+    return {
+      ...original(week, [{ ...math, room }]), updatedAt, term, terms,
+      start: term === '春季' ? '2027-02-22' : '2026-09-14',
+    }
+  }
+  await app.ask(view())
+  await app.ask({ ...calendar, term: '春季' })
+  await app.save(add())
+  await app.ask(view(2))
+  const current = await app.ask(view())
+  assert.deepEqual(calls.at(-1), { week: 1, term: '春季' })
+  assert.equal(current.cache, true)
+  assert.equal(current.data.courses.length, 2)
+  assert.equal((await app.ask(view())).version, current.version)
+  const before = calls.length
+  updatedAt++
+  room = 'A202'
+  // Existing interactions pin the term. Opening details must not change the edit token.
+  assert.equal((await app.ask({ ...view(), term: '春季' })).version, current.version)
+  assert.equal((await app.ask({ ...rules, term: '春季' })).version, current.version)
+  assert.equal(calls.length, before)
+  const refreshed = await app.ask(view())
+  assert.notEqual(refreshed.version, current.version)
+  assert.equal(refreshed.data.term, '春季')
+  assert.equal(refreshed.data.updatedAt, updatedAt)
+  assert.equal(refreshed.data.courses[0].room, 'A202')
+  assert.equal(refreshed.data.courses[1].name, art.name)
+  assert.equal((await app.ask(calendar)).counts[1], null)
+  assert.equal((await app.ask(view(2))).data.courses[0].room, 'A202')
+})
+
+test('已授权缓存不会因较旧时间戳或畸形来源丢失，首次取得时间戳可替换旧缓存', async () => {
+  const app = host()
+  const terms = ['春季']
+  app.raw = week => ({ ...original(week, [math]), terms })
+  const first = await app.ask(view())
+  app.raw = week => ({ ...original(week, []), terms, updatedAt: 20000 })
+  const fresh = await app.ask(view())
+  assert.notEqual(first.version, fresh.version)
+  assert.deepEqual(fresh.data.courses, [])
+  app.raw = week => ({ ...original(week, [math]), terms, updatedAt: 19999 })
+  assert.equal((await app.ask(view())).version, fresh.version)
+  app.raw = week => ({ ...original(week, [math]), terms, updatedAt: -1 })
+  assert.equal((await app.ask(view())).version, fresh.version)
+  app.revision = 'b'.repeat(64)
+  assert.equal((await app.ask(view())).op, 'error')
+})
+
+test('复核仅使用上游本地快照，未命中保留已有周，拒绝访问和手动刷新不回退', async () => {
+  for (const mode of ['true', 'false']) {
+    const app = host()
+    app.merge = mode
+    app.raw = week => ({ ...original(week, [math]), terms: ['春季'], updatedAt: 10000 })
+    const cached = await app.ask(view())
+    app.raw = week => ({ ...original(week, []), terms: ['春季'], updatedAt: 20000 })
+    app.cacheError = 'cache_miss'
+    const offline = await app.ask(view())
+    assert.equal(offline.cache, true)
+    assert.equal(offline.version, cached.version)
+    assert.equal(offline.data.courses[0].name, math.name)
+    app.cacheError = 'revoked'
+    await assert.rejects(app.ask(view()), { code: 'revoked' })
+    const manual = await app.ask({ ...view(), refresh: true })
+    assert.equal(manual.cache, false)
+    assert.deepEqual(manual.data.courses, [])
+  }
 })

@@ -52,11 +52,12 @@ function combine(replies: ScheduleReply[]): ScheduleReply {
   }
 }
 
-async function read(ctx: Context, query: ScheduleRequest): Promise<ScheduleReply> {
-  if (ctx.settings.merge === 'false') return combine([await ctx.call(scheduleSource, query)])
+async function read(ctx: Context, query: ScheduleRequest, cacheOnly = false): Promise<ScheduleReply> {
+  const options = cacheOnly ? { cacheOnly: true as const } : undefined
+  if (ctx.settings.merge === 'false') return combine([await ctx.call(scheduleSource, query, options)])
   const replies: ScheduleReply[] = []
   for (const source of await ctx.sources(scheduleSource)) {
-    replies.push(await ctx.callSource(scheduleSource, source, query))
+    replies.push(await ctx.callSource(scheduleSource, source, query, options))
   }
   return combine(replies)
 }
@@ -90,8 +91,27 @@ async function workspace(ctx: Context, query: WorkspaceRequest, activation: Acti
   let row = switching ? undefined : archive?.rows.find(item => item.week === week)
   const stale = '课表或规则已变化，请重新打开后再修改。'
   if (switching && !active?.terms?.includes(query.term!)) throw new ScheduleError('来源或学期已变化，请重新读取课表。')
-  const cache = !!row && !(query.op === 'week' && query.refresh)
-  if (!archive || !row || !cache) {
+  let cache = !!row && !(query.op === 'week' && query.refresh)
+
+  // A card can refresh the school bridge's semester without writing to this service.
+  // On entry, check the selected term's source snapshot without forcing another fetch.
+  // Subsequent navigation pins the term and version so an edit retains its original target.
+  if (archive && row?.terms && query.op === 'week' && !query.term && !query.refresh) {
+    let snapshot: ScheduleReply | undefined
+    try {
+      snapshot = await read(ctx, { week, term: row.term }, true)
+    } catch (error) {
+      // A missing optional snapshot is recoverable. Never mask an authorization failure.
+      if (error instanceof ServiceError ? error.code !== 'cache_miss'
+        : !(error instanceof TypeError || error instanceof SyntaxError)) throw error
+    }
+    if (snapshot?.updatedAt && snapshot.updatedAt > (row.updatedAt ?? 0)) {
+      const { catalog, ...raw } = snapshot
+      archive = await cacheWeek(ctx, source, undefined, raw, catalog)
+      row = raw
+      cache = false
+    }
+  } else if (!archive || !row || !cache) {
     if (mutation) throw new ScheduleError(stale)
     // Single-term providers built with an older SDK accept only {week}. Optional
     // fields are forwarded exclusively for a multi-term source or an explicit choice.
@@ -100,8 +120,9 @@ async function workspace(ctx: Context, query: WorkspaceRequest, activation: Acti
     const request: ScheduleRequest = term ? { week, term, ...(refresh && { refresh }) } : { week }
     const { catalog, ...raw } = await read(ctx, request)
     row = scheduleService.reply(raw, request)
-    // A refresh of a multi-term source invalidates its complete cached semester.
-    archive = await cacheWeek(ctx, source, refresh && row.terms ? undefined : archive, row, catalog)
+    // Also discard stale weeks if the entry week itself was evicted from the archive.
+    const newer = active?.term === row.term && (row.updatedAt ?? 0) > (active.updatedAt ?? 0)
+    archive = await cacheWeek(ctx, source, row.terms && (refresh || newer) ? undefined : archive, row, catalog)
   }
 
   const { term, start, weeks } = row

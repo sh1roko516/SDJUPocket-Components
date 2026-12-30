@@ -3,7 +3,7 @@
   "kind": "extension",
   "id": "schedule.service",
   "name": "课表服务",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "entry": "main.js",
   "execution": "service@1",
   "dependencies": {},

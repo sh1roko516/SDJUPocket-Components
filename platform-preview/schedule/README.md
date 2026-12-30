@@ -1,12 +1,12 @@
-# 周课表与显示规则 · Dev 47
+# 周课表与显示规则 · Dev 48
 
 课表页由页面插件提供。使用学校课表时，先登录校园账号，给[上海电机学院适配器仓库](https://github.com/sh1roko516/SDJUPocket-Adapter-SDJU)的「教务课表 · 上海电机学院」`schedule.jwgl` 授予只读查询权限，再把它选为课表服务的课程来源。也可选用「本地课程」和「模拟教务课表」离线体验，无需真实教务账号。
 
 | 插件 | 提供的功能 | 需要选择的来源 |
 | --- | --- | --- |
 | [本地课程](local/main.ts) `schedule.local` 1.2.0 | `schedule.source@1`，每周重复的一门课 | 无 |
-| [课表服务](service/main.ts) `schedule.service` 1.3.0 | `schedule.service@1` 只读周课表，`schedule.workspace@1` 课表、日历与规则 | `schedule.source@1`，按顺序选择 1 至 3 个 |
-| [课表](page/main.ts) `page.schedule` 1.3.0 | 周网格、课程详情、日历和规则管理 | `schedule.workspace@1`，选 1 个 |
+| [课表服务](service/main.ts) `schedule.service` 1.4.0 | `schedule.service@1` 只读周课表，`schedule.workspace@1` 课表、日历与规则 | `schedule.source@1`，按顺序选择 1 至 3 个 |
+| [课表](page/main.ts) `page.schedule` 1.4.0 | 周网格、课程详情、日历、规则管理与 `local.overview@1` 概览卡片 | `schedule.workspace@1`，选 1 个 |
 
 ## 快速体验
 
@@ -16,6 +16,18 @@
 4. 点课程查看教师、地点、周次和节次。点空格可在该位置添加自定义课程。星期一到星期日填 1 至 7，起止节次填 1 至 16，单节课的起止节次相同。名称必填，最多 80 个 UTF-16 码元。教师、地点可留空，各最多 48 个码元。
 5. 在「教学周」输入 `本周`、`单周`、`双周`、`全学期` 或 `1,3,5-8`。保存后可从右上角「规则」查看、修改、停用或删除规则。整门隐藏可直接停用或删除。点自定义课程可进入对应规则。进入「规则 → 按课程设置」可选择本学期原始课程名称，设置整门隐藏或编辑。批量改名时地点与教师留空可沿用原值。
 6. 点右上角「刷新」更新课表。多学期来源会收到当前学期及刷新标志。若要改动本地来源本身，在「本地课程」的插件设置里编辑课名、教师、地点、星期和节次。
+7. 配置好服务后，在「插件管理 → 课表」或「插件管理 → 设置 → 课表」点「添加到概览」，返回概览查看卡片。
+
+## 今日课程
+
+[卡片代码](page/overview.ts) 与周课表使用同一个 `schedule.workspace@1` 服务，显示合并课程、隐藏、编辑和自定义规则生效后的结果。卡片本身无需本地编辑权限，也不直接访问教务系统。Dev 48 内置课表相关插件中，仅页面和服务升级至 1.4.0，本地课程沿用 1.2.0。
+
+- **当天课程**　按上海日期定位所选学期的教学周和星期。按实际开始时间显示总数和前五次课，标出剩余数量。上课时段重叠才提示冲突，前后两节首尾相接不算冲突。实际时间未知时按节次核对。优先显示实际开始时间，缺少时间时按标准作息显示，没有对应作息时显示节次。
+- **学期外和空课表**　开学前明确标注首周首个有课日的预览。学期结束后提示已结束。只有读到完整有效的当天课表后才会提示今天没有课。
+- **刷新与离线**　自动读取只使用本机数据。点卡片右上角「刷新」才允许通过已授权来源联网。无法取得快照时，检查课表服务和来源授权，再点刷新。提供采集时间的课表超过 24 小时未更新时会有提示。页面显示时间以设备时区为准。
+- **缓存一致性**　订阅由宿主控制上游是否可联网，订阅的临时修改不会写回插件存储。自动读取或重新打开多学期课表时，服务以 `cacheOnly` 模式复核所选学期的上游采集时间。只有取得更新的学期快照才清除旧周。上游本地快照缺失时沿用已授权的周缓存，权限撤销时不会回退到旧数据。普通翻周和规则编辑沿用已选学期，原始课程与本地规则仍分开保存。
+
+开发分发可参考 [SDK 概览订阅文档](https://github.com/sh1roko516/SDJUPocket-SDK/blob/c1d76aab5be4dec47464ea479d62e2bebc700132/platform-preview/typescript/OVERVIEW.md)。
 
 ## 叠加模拟教务
 
@@ -29,9 +41,9 @@
 
 ## 数据与交互契约
 
-页面由 [Dev 47 SDK](https://github.com/sh1roko516/SDJUPocket-SDK/tree/66a00c8976b4042a6f02a7b24a320176e0d7d1df/platform-preview/typescript) 的通用 `pager`、`grid`、`menu`、`calendar`、`form`、标题栏操作与返回事件驱动。周网格默认七列五节，额外时段按需加行，重叠课程合并为同一个可点击单元格。地点在网格内只显示最后一段，课程详情保留完整地点。学校提供的实际起止时间优先。非标准时段会在网格内标出开始时间，同格多门课可点开分别查看。未提供起止时间的课程和新增自定义课程按标准节次显示。冲突、日期换算、视图切换和表单校验均由插件处理。页面不直接读取课程来源，也不持有存储权限。
+页面由 [Dev 48 SDK](https://github.com/sh1roko516/SDJUPocket-SDK/tree/c1d76aab5be4dec47464ea479d62e2bebc700132/platform-preview/typescript) 的通用 `pager`、`grid`、`menu`、`calendar`、`form`、标题栏操作与返回事件驱动。周网格默认七列五节，额外时段按需加行，重叠课程合并为同一个可点击单元格。地点在网格内只显示最后一段，课程详情保留完整地点。学校提供的实际起止时间优先。非标准时段会在网格内标出开始时间，同格多门课可点开分别查看。未提供起止时间的课程和新增自定义课程按标准节次显示。冲突、日期换算、视图切换和表单校验均由插件处理。页面不直接读取课程来源，也不持有存储权限。
 
-[SDK 工作区契约](https://github.com/sh1roko516/SDJUPocket-SDK/blob/feat/live-schedule/platform-preview/typescript/src/workspace.ts) 按 `op` 区分 `week`、`calendar`、`catalog`、`rules`、`save`、`toggle` 和 `delete`。课表服务通过 `ctx.activation()` 识别真实的表单提交或按钮操作，提交前复核页面读取的版本。配置或内容已变化时，需要回到当前周重新打开。只读消费者仍可通过 `schedule.service@1` 请求 `{"week":1}`，获取应用规则后的课表。
+[SDK 工作区契约](https://github.com/sh1roko516/SDJUPocket-SDK/blob/c1d76aab5be4dec47464ea479d62e2bebc700132/platform-preview/typescript/src/workspace.ts) 按 `op` 区分 `week`、`calendar`、`catalog`、`rules`、`save`、`toggle` 和 `delete`。课表服务通过 `ctx.activation()` 识别真实的表单提交或按钮操作，提交前复核页面读取的版本。配置或内容已变化时，需要回到当前周重新打开。只读消费者仍可通过 `schedule.service@1` 请求 `{"week":1}`，获取应用规则后的课表。
 
 - **学期选择**　课程来源可在周回复中提供 `terms` 学期列表和 `counts` 全学期每日课次。工作区使用完整 `term` 标识学期。选中其他学期后先读取新学期，成功后它会成为此来源下次打开的默认项。切换来源后重新采用来源提供的默认学期。只读服务指定学期查询不覆盖工作区已选项。单学期旧版来源继续接收 `{"week":1}` 形式的请求。
 - **更新时间**　来源给出 `updatedAt` 时，课表按设备本地时间显示月日和时分。合并多个来源时取最早的采集时间。任一来源没有该信息时，不推测更新时间。
@@ -43,7 +55,7 @@
 
 ## 构建与验证
 
-需要 Node.js 20.11+、npm、Python 3.10+ 和支持 Dev 47 的 SDK。默认将 SDK 与本仓库放在同一层。自定义位置时将 `SDJU_COMPONENT_SDK` 指向 SDK 根目录，并调整 npm 和 Python 命令。正式组件目录的 `sdk-revision` 仅供正式组件构建使用。
+需要 Node.js 20.11+、npm、Python 3.10+ 和支持 Dev 48 的 SDK。默认将 SDK 与本仓库放在同一层。自定义位置时将 `SDJU_COMPONENT_SDK` 指向 SDK 根目录，并调整 npm 和 Python 命令。正式组件目录的 `sdk-revision` 仅供正式组件构建使用。
 
 在本仓库根目录执行。已安装 SDK 开发依赖时可跳过第一行。
 
@@ -56,6 +68,6 @@ python -B ../SDJUPocket-SDK/platform-preview/plugin.py check dist/schedule/page.
 node --test platform-preview/schedule/test.mjs platform-preview/schedule/page.test.mjs platform-preview/schedule/service.test.mjs platform-preview/schedule/backup.test.mjs
 ```
 
-[构建脚本](build.mjs) 将三个独立的未签名安装包写入 `dist/schedule/<插件 ID>.sdplugin`，同时在 `dist/schedule/<插件 ID>/` 下生成可读的 `main.js` 和 `manifest.json`。测试直接加载编译产物，覆盖选源、试读、课程合并、缓存、冲突提示、翻周、日历跳转、规则编辑及返回路径。
+[构建脚本](build.mjs) 将三个独立的未签名安装包写入 `dist/schedule/<插件 ID>.sdplugin`，同时在 `dist/schedule/<插件 ID>/` 下生成可读的 `main.js` 和 `manifest.json`。测试直接加载编译产物，覆盖选源、试读、课程合并、缓存、冲突提示、翻周、日历跳转、规则编辑、返回路径、卡片跨周、冲突、采集时间及学期缓存复核。
 
 跨仓联调需要可信的同级目录 `../SDJUPocket-Adapter-SDJU`。先在该仓库中执行 `node platform-preview/schedule/build.mjs` 与 `node platform-preview/jwgl/build.mjs`，回到本仓库设置环境变量 `SDJU_SCHEDULE_ADAPTER=1` 后再运行上述测试。联调通过本机样例模拟学校查询响应，实际授权与界面交互需在 Dev 中验证。

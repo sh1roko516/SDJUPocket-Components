@@ -4,7 +4,7 @@ import { chronological, period, times, timeRange, unusualTime } from '../shared'
 import { button, check, current, frame, section, shorten, type CalendarData, type Detail, type Week, type WeekData } from './view'
 
 const days = Array.from('一二三四五六日', day => '周' + day)
-const dayMs = 86_400_000
+export const dayMs = 86_400_000
 const midnight = (date: string) => Date.parse(date + 'T00:00:00Z')
 const monday = (start: string, week: number) => midnight(start) + (week - 1) * 7 * dayMs
 
@@ -17,8 +17,8 @@ export function semester(term: string) {
   const match = /^(\d{4})-(\d{4})学年第([12])学期$/.exec(term)
   if (!match) return { short: term, long: term, year: term }
   const [, first, last, n] = match
-  const now = new Date()
-  const currentYear = now.getFullYear() - (now.getMonth() < 8 ? 1 : 0)
+  const now = new Date(campusDay())
+  const currentYear = now.getUTCFullYear() - (now.getUTCMonth() < 8 ? 1 : 0)
   const short = n === '1' ? '第一学期' : '第二学期'
   const years = `${first}–${last}`
   return { short, year: years + ' 学年', long: currentYear === Number(first) ? short : years + ' ' + short }
@@ -33,13 +33,13 @@ export function weekState({ data: { week, weeks, start, term, terms }, version }
   return { week, weeks, version, start, ...(terms && { term }) }
 }
 
-function today() {
-  const now = new Date()
-  return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+// Represent Beijing civil dates on the same UTC-midnight axis as term.start.
+export function campusDay(now = Date.now()) {
+  return Math.floor((now + 8 * 3_600_000) / dayMs) * dayMs
 }
 
 export function currentWeek(start: string, weeks: number): number {
-  const week = Math.floor((today() - midnight(start)) / (7 * dayMs)) + 1
+  const week = Math.floor((campusDay() - midnight(start)) / (7 * dayMs)) + 1
   return week >= 1 && week <= weeks ? week : 1
 }
 
@@ -82,7 +82,7 @@ export function weekly(reply: WeekData, notice = ''): PageFrame {
   const { term, start, week, weeks, courses } = reply.data
   const feedback = notice || freshness(reply)
   const first = monday(start, week)
-  const currentDay = (today() - first) / dayMs
+  const currentDay = (campusDay() - first) / dayMs
   const rows = Array.from({ length: Math.max(times.length, ...courses.map(c => c.last)) }, (_, i) => times[i] ?? '')
   const pager: PageNode = {
     id: 'week', type: 'pager', index: week, count: weeks, label: `第 ${week} 周`,

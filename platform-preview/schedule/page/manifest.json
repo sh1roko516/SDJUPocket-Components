@@ -3,7 +3,7 @@
   "kind": "extension",
   "id": "page.schedule",
   "name": "课表",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "entry": "main.js",
   "execution": "page@1",
   "dependencies": {},
@@ -13,7 +13,9 @@
   "inputs": [
     { "capability": "schedule.workspace@1", "title": "课表服务", "mode": "single" }
   ],
-  "samples": [],
+  "samples": [
+    { "capability": "local.overview@1", "preview": "今日课程、上课时间与地点，沿用课表服务和本地规则" }
+  ],
   "requires": ["schedule.workspace@1"],
-  "provides": []
+  "provides": ["local.overview@1"]
 }

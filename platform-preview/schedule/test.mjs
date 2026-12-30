@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 // Keep simulated terms outside the current week regardless of the host date.
-test.beforeEach(t => t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 30, 12) }))
+test.beforeEach(t => t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-30T12:00:00+08:00') }))
 
 const source = 'schedule.source@1'
 const service = 'schedule.service@1'
@@ -90,7 +90,7 @@ test('三个包分别声明课程来源、可多选的课表服务和只选一�
   for (const [entry, id, name, requires, provides, mode] of [
     [local, 'schedule.local', '本地课程', [], [source]],
     [combine, 'schedule.service', '课表服务', [source], [service, workspace, 'local.backup@1'], 'multiple'],
-    [page, 'page.schedule', '课表', [workspace], [], 'single'],
+    [page, 'page.schedule', '课表', [workspace], ['local.overview@1'], 'single'],
   ]) {
     const spec = entry.manifest
     assert.equal(spec.id, id)

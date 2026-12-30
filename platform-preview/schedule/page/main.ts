@@ -5,6 +5,7 @@ import { scheduleWorkspace, type WorkspaceRequest } from '@sdjupocket/sdk/schedu
 import { calendar, conflictPageSize, coordinates, currentWeek, detail, occupied, weekly } from './agenda'
 import { add, change, courseInfo, editNamed, edit, editor, hide, origin, ruleInfo, rules, submission } from './rules'
 import { NavigationError, button, check, current, frame, section, shorten, type View, type Week } from './view'
+import { overview } from './overview'
 
 class ReadError extends Error {}
 
@@ -246,6 +247,7 @@ async function render(ctx: Context, event: PageEvent): Promise<PageFrame> {
 }
 
 export const invoke = definePage({
+  overview,
   async trial(ctx, capability) {
     if (capability !== scheduleWorkspace.capability) throw new ServiceError('unsupported_service')
     const reply = await ctx.call(scheduleWorkspace, { op: 'week', week: 1 })

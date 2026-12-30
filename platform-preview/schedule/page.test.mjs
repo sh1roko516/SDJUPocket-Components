@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
+const now = new Date(2026, 11, 30, 12)
+test.beforeEach(t => t.mock.timers.enable({ apis: ['Date'], now }))
+
 const built = new URL('../../dist/schedule/page.schedule/main.js', import.meta.url)
 const script = readFileSync(built).toString('base64')
 const course = { name: '程序设计', room: 'A201', teacher: '张老师', day: 1, first: 1, last: 2 }
@@ -42,7 +45,21 @@ async function act(previous, target, value, ...trace) {
 }
 const initial = () => act(null, '', '', [get, week])
 
-test('按月查看教学日历，区分未读、无课和有课，跨月同一教学周仍可跳转', async () => {
+test('缓存提示和刷新失败保留已核对的周课表，缓存版本变化时拒绝回显', async () => {
+  const start = await initial()
+  assert.equal(field(start, 'notice').label, '正在显示本地缓存')
+  const update = { ...get, refresh: true }
+  const fresh = await act(start, 'refresh', '', [update, { ...week, cache: false }])
+  assert.equal(field(fresh, 'notice'), undefined)
+  const failed = [update, { op: 'error', message: '暂时无法同步' }]
+  const fallback = await act(start, 'refresh', '', failed, [get, week])
+  assert.equal(field(fallback, 'notice').label, '刷新失败，正在显示本地缓存')
+  assert.deepEqual(field(fallback, 'grid'), field(start, 'grid'))
+  const stale = await act(start, 'refresh', '', failed, [get, { ...week, version: 'v2' }])
+  assert.equal(field(stale, 'grid'), undefined)
+})
+
+test('教学日历纵向展示完整学期，区分未读、无课和有课，点按教学周跳转', async () => {
   const counts = Array(18).fill(null)
   counts[0] = [1, 0, 0, 0, 0, 0, 0]
   const calendar = [{ op: 'calendar', week: 1 }, {
@@ -50,25 +67,63 @@ test('按月查看教学日历，区分未读、无课和有课，跨月同一�
   }]
   const first = await act(await initial(), 'week', 'open', calendar)
   assert.equal(first.back, 1)
-  assert.deepEqual(field(first, 'calendar').rows, ['1'])
-  assert.equal(field(first, 'calendar').cells[0].hint, '1次')
-  assert.equal(field(first, 'calendar').cells[6].hint, '无课')
-  const march = await act(first, 'month', 'next', calendar)
-  const april = await act(march, 'month', 'next', calendar)
-  assert.equal(field(march, 'calendar').rows.at(-1), '6')
-  assert.equal(field(april, 'calendar').rows[0], '6')
-  assert.equal(field(april, 'calendar').cells[0].col, 3)
-  assert.equal(field(april, 'calendar').cells[0].hint, '未读')
-  const jumped = await act(april, 'calendar', '0,3', [{ ...get, week: 6 }, { ...week, data: { ...data, week: 6 } }])
+  assert.equal(first.title, '教学日历')
+  assert.deepEqual(first.actions, ['term'])
+  assert.deepEqual(field(first, 'term').options, [data.term])
+  assert.equal(field(first, 'calendar').start, data.start)
+  assert.equal(field(first, 'calendar').selected, 1)
+  assert.equal(field(first, 'calendar').counts[0], '1,0,0,0,0,0,0')
+  assert.equal(field(first, 'calendar').counts[1], '')
+  assert.equal(field(first, 'calendar').counts.length, 18)
+  const jumped = await act(first, 'calendar', '6', [{ ...get, week: 6 }, { ...week, data: { ...data, week: 6 } }])
   assert.equal(field(jumped, 'week').index, 6)
-  assert.equal(field(jumped, 'grid').columns[3], '周四 / 1')
+  assert.equal(field(jumped, 'grid').columns[3], '周四 / 4/1')
   assert.deepEqual(await act(first, '@back', '', [get, week]), await initial())
+  await assert.rejects(act(first, 'calendar', '19'), TypeError)
+})
+
+test('真实学期按今天进入本周，学期菜单切换后默认第一周，课程与编辑请求沿用新学期', async () => {
+  const terms = ['2026-2027学年第2学期', '2026-2027学年第1学期']
+  const [spring, autumn] = terms
+  const counts = Array(18).fill(null)
+  const fall = { ...data, terms, term: autumn, start: '2026-09-14' }
+  const current = { ...week, data: { ...fall, week: 16 } }
+  const first = await act(null, '', '', [get, { ...week, data: fall }], [{ ...get, term: autumn, week: 16 }, current])
+  assert.equal(field(first, 'grid').activeColumn, 2)
+  assert.equal(field(first, 'grid').columns[2], '今天 / 12/30')
+  assert.equal(field(first, 'week').hint, '第一学期 · 12/28 - 1/3')
+  const read = [{ op: 'calendar', week: 16, term: autumn },
+    { op: 'calendar', start: fall.start, term: autumn, terms, weeks: 18, counts }]
+  const calendar = await act(first, 'week', 'open', read)
+  assert.deepEqual(calendar.actions, ['term'])
+  assert.equal(field(calendar, 'term').label, '第一学期')
+  assert.equal(field(calendar, 'term').selected, 1)
+  const failed = await act(calendar, 'term', '0', read, [{ op: 'calendar', week: 1, term: spring },
+    { op: 'error', message: '本学期尚未公布' }])
+  assert.equal(field(failed, 'term').selected, 1)
+  assert.equal(field(failed, 'calendar').start, fall.start)
+  assert.equal(field(failed, 'notice').label, '本学期尚未公布')
+  const changed = await act(calendar, 'term', '0', read, [{ op: 'calendar', week: 1, term: spring },
+    { op: 'calendar', start: data.start, term: spring, terms, weeks: 18, counts }])
+  assert.equal(field(changed, 'term').selected, 0)
+  assert.equal(field(changed, 'calendar').selected, 1)
+  const query = [{ ...get, term: spring }, { ...week, data: { ...data, terms, term: spring } }]
+  const opened = await act(changed, '@back', '', query)
+  assert.equal(field(opened, 'week').hint, '第二学期 · 2/22 - 2/28')
+  const detail = await act(opened, 'grid', '0,0', query)
+  const hide = await act(detail, 'hide_all', '')
+  await act(hide, 'confirm', '', [{ op: 'save', week: 1, term: spring, version: 'v1',
+    rule: { kind: 'hideAll', target: 'a', weeks: [] } }, saved], query)
 })
 
 test('课程单元格显示详情，单次和整门隐藏均需确认，取消不写入', async () => {
   const detail = await act(await initial(), 'grid', '0,0', [get, week])
   assert.equal(field(detail, 'lesson').label, course.name)
-  assert.equal(field(detail, 'lesson').detail, 'A201 · 张老师')
+  assert.equal(detail.title, '课程详情')
+  assert.equal(field(detail, 'lesson').hint, '2027-02-22 · 周一 · 第1周')
+  assert.equal(field(detail, 'time').hint, '第1–2节   08:10 – 11:30')
+  assert.equal(field(detail, 'room').hint, 'A201')
+  assert.equal(field(detail, 'teacher').hint, '张老师')
   for (const [target, kind, weeks] of [['hide', 'hide', [1]], ['hide_all', 'hideAll', []]]) {
     const dialog = await act(detail, target, '')
     assert.deepEqual(await act(dialog, '@back', ''), detail)
@@ -107,6 +162,10 @@ test('规则详情允许编辑、启停和删除，课程映射指向实际规�
   const rule = { id: 'r5', kind: 'add', enabled: true, course, weeks: [1, 2] }
   const reply = { ...rules, rules: [rule] }
   const page = await act(await initial(), 'rules', '', [list, reply])
+  assert.equal(field(page, 'enabled_0').checked, 1)
+  const toggle = { op: 'toggle', id: rule.id, week: 1, version: 'v1' }
+  const disabled = await act(page, 'enabled_0', '0', [toggle, saved], [list, { ...reply, rules: [{ ...rule, enabled: false }] }])
+  assert.equal(field(disabled, 'enabled_0').checked, 0)
   const stale = await act(page, 'rule_0', '', [list, { ...reply, version: 'v2' }])
   assert.match(field(stale, 'notice').label, /重新选择/)
   const detail = await act(page, 'rule_0', '', [list, reply])
@@ -128,7 +187,7 @@ test('规则详情允许编辑、启停和删除，课程映射指向实际规�
   const confirm = await act(detail, 'delete', '')
   assert.deepEqual(await act(confirm, '@back', ''), detail)
   const removed = await act(confirm, 'confirm', '', [{ op: 'delete', ...mutation }, saved], [list, rules])
-  assert.equal(field(removed, 'empty').label, '还没有规则')
+  assert.equal(field(removed, 'empty').label, '暂无规则')
 })
 
 test('嵌套界面的取消和系统返回只退一层，保留原周和冲突选项', async () => {
@@ -145,4 +204,43 @@ test('嵌套界面的取消和系统返回只退一层，保留原周和冲突�
   assert.deepEqual(await act(restored, 'back', '', [get, two]), conflict)
   const failed = await act(null, '', '', [get, { op: 'error', message: '课表容量不足' }])
   assert.equal(field(await act(failed, 'rules', '', [list, rules]), 'add').id, 'add')
+})
+
+test('按课程设置展示分页的全学期原始课名，未上课的周也可编辑和隐藏，系统返回保留展开列表', async () => {
+  const page = await act(await initial(), 'rules', '', [list, rules])
+  const names = Array.from({ length: 13 }, (_, index) => '原始课程' + index)
+  const catalog = offset => [{ op: 'catalog', week: 1, offset }, {
+    op: 'catalog', offset, total: names.length, names: names.slice(offset, offset + 12), version: 'v1',
+  }]
+  const pick = await act(page, 'pick', '', [list, rules], catalog(0))
+  assert.equal(field(pick, 'course_0').label, names[0])
+  const next = await act(pick, 'more', '', [list, rules], catalog(12))
+  assert.deepEqual(await act(next, 'prev', '', [list, rules], catalog(0)), pick)
+  const detail = await act(next, 'course_0', '', [list, rules], catalog(12))
+  assert.equal(field(detail, 'hide_all').label, '隐藏整门课程')
+  assert.deepEqual(await act(detail, '@back', '', [list, rules], catalog(12)), next)
+  const confirm = await act(detail, 'hide_all', '')
+  const targetName = names[12]
+  assert.deepEqual(await act(confirm, '@back', ''), detail)
+  const request = { op: 'save', week: 1, version: 'v1' }
+  await act(confirm, 'confirm', '', [{ ...request, rule: { kind: 'hideAll', targetName, weeks: [] } }, saved], [list, rules])
+  const form = await act(detail, 'edit_all', '', [list, rules])
+  assert.deepEqual(fields(form), [targetName, '', ''])
+  assert.deepEqual(await act(form, '@back', ''), detail)
+  await act(form, 'save', JSON.stringify(['新名称', '', '']), [{ ...request, rule: {
+    kind: 'editAll', targetName, weeks: [], course: { day: 1, first: 1, last: 1, name: '新名称', room: '', teacher: '' },
+  } }, saved], [list, rules])
+  assert.deepEqual(await act(pick, 'pick', '', [list, rules]), page)
+})
+
+test('上课时间优先使用来源提供的非标准时间，跨节标题和冲突候选保留实际时间', async () => {
+  const custom = { ...lesson, startTime: '08:35', endTime: '11:55' }
+  const unusual = { ...week, data: { ...data, courses: [custom] } }
+  const page = await act(null, '', '', [get, unusual])
+  assert.equal(field(page, 'grid').cells[0].badge, '08:35')
+  const detail = await act(page, 'grid', '0,0', [get, unusual])
+  assert.equal(field(detail, 'time').hint, '第1–2节   08:35 – 11:55')
+  const both = { ...week, data: { ...data, courses: [{ ...lesson, id: 'b' }, custom] } }
+  const conflict = await act(page, 'grid', '0,0', [get, both])
+  assert.match(field(conflict, 'pick_1').hint, /08:35-11:55/)
 })

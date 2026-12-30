@@ -1,21 +1,36 @@
 import type { GridCell, PageFrame, PageNode } from '@sdjupocket/sdk/page'
 import type { ScheduleCourse, ScheduleReply } from '@sdjupocket/sdk/schedule'
-import { chronological, conflicts, period } from '../shared'
+import { chronological, period, times, timeRange, unusualTime } from '../shared'
 import { button, check, current, frame, section, shorten, type CalendarData, type Detail, type Week, type WeekData } from './view'
 
 const days = Array.from('一二三四五六日', day => '周' + day)
 const dayMs = 86_400_000
 const midnight = (date: string) => Date.parse(date + 'T00:00:00Z')
 const monday = (start: string, week: number) => midnight(start) + (week - 1) * 7 * dayMs
-const date = (value: number) => new Date(value).toISOString().slice(0, 10)
+
+function date(value: number) {
+  const d = new Date(value)
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`
+}
+
+export function semester(term: string) {
+  const match = /^(\d{4})-(\d{4})学年第([12])学期$/.exec(term)
+  if (!match) return { short: term, long: term, year: term }
+  const [, first, last, n] = match
+  const now = new Date()
+  const currentYear = now.getFullYear() - (now.getMonth() < 8 ? 1 : 0)
+  const short = n === '1' ? '第一学期' : '第二学期'
+  const years = `${first}–${last}`
+  return { short, year: years + ' 学年', long: currentYear === Number(first) ? short : years + ' ' + short }
+}
 
 export function coordinates(value: string): [number, number] {
   check(/^(?:[0-9]|1[0-5]),[0-6]$/.test(value))
   return [Number(value.split(',')[0]), Number(value.slice(-1))]
 }
 
-export function weekState({ data: { week, weeks }, version }: WeekData): Week {
-  return { week, weeks, version }
+export function weekState({ data: { week, weeks, start, term, terms }, version }: WeekData): Week {
+  return { week, weeks, version, start, ...(terms && { term }) }
 }
 
 function today() {
@@ -23,68 +38,67 @@ function today() {
   return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
 }
 
-function at({ courses }: ScheduleReply, row: number, col: number) {
-  return courses.filter(item => item.day === col + 1 && item.first <= row + 1 && item.last >= row + 1)
-    .sort(chronological)
+export function currentWeek(start: string, weeks: number): number {
+  const week = Math.floor((today() - midnight(start)) / (7 * dayMs)) + 1
+  return week >= 1 && week <= weeks ? week : 1
 }
 
-// Split overlapping lessons only where the group changes. A long lesson stays
-// tappable on either side of an overlap, and no course masks another.
-function cells(data: ScheduleReply, clashes: Set<string>): GridCell[] {
-  const result: GridCell[] = []
-  for (let col = 0; col < 7; col++) {
-    const inDay = data.courses.filter(course => course.day === col + 1)
-    const bounds = [...new Set(inDay.flatMap(item => [item.first - 1, item.last]))].sort((a, b) => a - b)
-    for (let i = 0; i + 1 < bounds.length; i++) {
-      const row = bounds[i]
-      const items = at(data, row, col)
-      if (!items.length) continue
-      const first = items[0]
-      const overlap = items.length > 1
-      result.push({
-        row, col, span: bounds[i + 1] - row,
-        label: overlap ? `${items.length} 门课` : first.name,
-        hint: overlap ? '时间冲突' : first.room,
-        tone: clashes.has(first.id) ? 'urgent' : 'accent',
-      })
-    }
+// The same connected group is drawn and opened as a whole, including chains
+// where A overlaps B and B overlaps C but A does not meet C.
+function groups(data: ScheduleReply, col: number) {
+  const blocks: { first: number, last: number, courses: ScheduleCourse[] }[] = []
+  for (const item of data.courses.filter(course => course.day === col + 1).sort(chronological)) {
+    const prior = blocks[blocks.length - 1]
+    if (prior && item.first <= prior.last) {
+      prior.last = Math.max(prior.last, item.last)
+      prior.courses.push(item)
+    } else blocks.push({ first: item.first, last: item.last, courses: [item] })
   }
-  return result
+  return blocks
+}
+
+function cells({ data, custom }: WeekData): GridCell[] {
+  return days.flatMap((_, col) => groups(data, col).map(({ first, last, courses }) => {
+    const [{ name, room, id }] = courses
+    const badge = courses.length > 1 ? `共${courses.length}门`
+      : Object.prototype.hasOwnProperty.call(custom, id) ? '自定义' : unusualTime(courses[0]) ? courses[0].startTime : ''
+    return {
+      row: first - 1, col, span: last - first + 1, label: name,
+      hint: room.slice(room.lastIndexOf(' ') + 1), ...(badge && { badge }), tone: 'accent' as const,
+    }
+  }))
 }
 
 export function weekly(reply: WeekData, notice = ''): PageFrame {
-  const { data, cache } = reply
-  const { term, start, week, weeks, courses } = data
+  const { term, start, week, weeks, courses } = reply.data
+  const feedback = notice || (reply.cache ? '正在显示本地缓存' : '')
   const first = monday(start, week)
   const currentDay = (today() - first) / dayMs
-  const clashes = conflicts(courses)
-  const nodes: PageNode[] = [
-    { id: 'week', type: 'pager', index: week, count: weeks, label: `第 ${week} 周` },
-    button('rules', '课表规则', `${term} · 共 ${weeks} 周`),
-  ]
-  if (notice) nodes.push({ id: 'notice', type: 'text', label: shorten(notice) })
-  if (!courses.length) nodes.push({ id: 'message', type: 'text', label: '本周无课', hint: '点按空格可添加自定义课程' })
-  return frame({ ...weekState(reply), screen: 'week' },
-    section('week_view', '', ...nodes),
-    section('table', '', {
-      id: 'grid', type: 'grid', label: '周课表',
-      columns: days.map((day, col) => `${day} / ${new Date(first + col * dayMs).getUTCDate()}`),
-      rows: Array.from({ length: 16 }, (_, i) => String(i + 1)), cells: cells(data, clashes),
-      ...(currentDay >= 0 && currentDay < 7 ? { activeColumn: currentDay } : {}),
-    }),
-    section('overview', '', {
-      id: 'totals', type: 'metrics', label: '本周概览', labels: ['教学周', '上课次数', '冲突课次'],
-      values: [`第 ${week} 周`, String(courses.length), String(clashes.size)],
-    }, button('refresh', '刷新本周', `${cache ? '已读取缓存' : '已读取来源'} · ${date(first)} 至 ${date(first + 6 * dayMs)}`)),
-  )
+  const rows = Array.from({ length: Math.max(times.length, ...courses.map(c => c.last)) }, (_, i) => times[i] ?? '')
+  const pager: PageNode = {
+    id: 'week', type: 'pager', index: week, count: weeks, label: `第 ${week} 周`,
+    hint: `${semester(term).long} · ${date(first)} - ${date(first + 6 * dayMs)}`,
+  }
+  const grid: PageNode = {
+    id: 'grid', type: 'grid', presentation: 'timetable', label: '周课表', rows, cells: cells(reply),
+    columns: days.map((day, col) => `${currentDay === col ? '今天' : day} / ${date(first + col * dayMs)}`),
+    ...(currentDay >= 0 && currentDay < 7 ? { activeColumn: currentDay } : {}),
+  }
+  return {
+    ...frame({ ...weekState(reply), screen: 'week' },
+      section('toolbar', '', button('refresh', '刷新', reply.cache ? '已读取缓存' : '已读取来源'), button('rules', '规则')),
+      ...(feedback ? [section('feedback', '', { id: 'notice', type: 'text', label: shorten(feedback) })] : []),
+      section('week_view', '', pager, grid)),
+    actions: ['refresh', 'rules'],
+  }
 }
 
 export function occupied(reply: WeekData, row: number, col: number, selected?: number): PageFrame | undefined {
-  const list = at(reply.data, row, col)
+  const list = groups(reply.data, col).find(block => block.first <= row + 1 && block.last >= row + 1)?.courses ?? []
   const state = weekState(reply)
   if (selected === undefined && list.length > 1) {
     return frame({ ...state, screen: 'conflicts', row, col },
-      section('conflict_view', '时间冲突',
+      section('conflict_view', '课程详情',
         { id: 'clashes', type: 'text', label: `${days[col]}第 ${row + 1} 节 · 共 ${list.length} 门课` },
         button('back', '返回周课表')),
       ...list.map((entry, i) => section('option_' + i, '',
@@ -99,57 +113,48 @@ export function occupied(reply: WeekData, row: number, col: number, selected?: n
 }
 
 export function detail(view: Detail) {
-  const { lesson, custom, week } = view
-  const actions = custom ? [button('manage_custom', '管理这条自定义课程', '修改课程和周次，或停用、删除规则')] : [
-    button('edit', '编辑本次课程'),
-    button('edit_all', '编辑整门课程', '调整本学期该课程的名称、教师和地点'),
-    button('hide', '隐藏本次课程'),
-    button('hide_all', '隐藏整门课程'),
+  const { lesson, custom, week, start } = view
+  const { day, first, last } = lesson
+  const dateLabel = start ? new Date(monday(start, week) + (day - 1) * dayMs).toISOString().slice(0, 10) : ''
+  const slot = first === last ? `第${first}节` : `第${first}–${last}节`
+  const time = timeRange(lesson).replace('-', ' – ')
+  const actions = custom ? [button('manage_custom', '编辑自定义课程', '修改信息、时间或周次，或停用、删除这条规则')] : [
+    button('edit', '编辑本次课程', `第${week}周 · ${days[day - 1]} · ${slot}`),
+    button('edit_all', '编辑整门课程', '本学期全部同名课程'),
+    button('hide', '仅隐藏这一次'), button('hide_all', '隐藏整门课程'),
   ]
-  return frame(view, section('detail_view', '课程详情', {
-    id: 'lesson', type: 'record', label: lesson.name, hint: `第 ${week} 周 · ${period(lesson)}`,
-    detail: `${lesson.room || '地点待定'} · ${lesson.teacher || '教师待定'}`,
-    badge: custom ? '自定义' : '',
-  }), section('actions', '显示规则', ...actions, button('overlap', '在该时段添加课程')),
-  section('detail_footer', '', button('back', view.conflict ? '返回冲突列表' : '返回周课表')))
-}
-
-const monthIndex = (timestamp: number) => {
-  const d = new Date(timestamp)
-  return d.getUTCFullYear() * 12 + d.getUTCMonth()
-}
-
-export function calendar(view: Week, data: CalendarData, month?: number): PageFrame {
-  const { term, start, weeks, counts } = data
-  const origin = midnight(start)
-  const first = monthIndex(origin)
-  const last = monthIndex(origin + (weeks * 7 - 1) * dayMs)
-  const shown = month ?? monthIndex(monday(start, view.week) + 3 * dayMs)
-  check(shown >= first && shown <= last)
-  const rows: string[] = []
-  const cells: GridCell[] = []
-  const currentDay = today()
-  let firstWeek = 0
-  for (let week = 1; week <= weeks; week++) {
-    const startOfWeek = monday(start, week)
-    if (monthIndex(startOfWeek) > shown || monthIndex(startOfWeek + 6 * dayMs) < shown) continue
-    if (!firstWeek) firstWeek = week
-    const row = rows.length
-    rows.push(String(week))
-    for (let col = 0; col < 7; col++) {
-      const stamp = startOfWeek + col * dayMs
-      if (monthIndex(stamp) !== shown) continue
-      const count = counts[week - 1]?.[col]
-      const label = currentDay === stamp ? '今天' : String(new Date(stamp).getUTCDate())
-      const hint = count === undefined ? '未读' : count ? count + '次' : '无课'
-      cells.push({ row, col, label, hint, tone: count ? 'accent' : 'normal' })
-    }
+  const info: PageNode[] = [
+    { id: 'lesson', type: 'record', label: lesson.name,
+      hint: [dateLabel, days[day - 1], `第${week}周`].filter(Boolean).join(' · ') },
+    { id: 'time', type: 'text', label: '上课时间', hint: [slot, time].filter(Boolean).join('   ') },
+    { id: 'room', type: 'text', label: '上课地点', hint: lesson.room || '未填写' },
+  ]
+  if (lesson.teacher) info.push({ id: 'teacher', type: 'text', label: '教师', hint: lesson.teacher })
+  return {
+    op: 'render' as const, title: '课程详情', back: 1 as const, state: JSON.stringify(view),
+    sections: [
+      section('detail_view', custom ? '自定义课程' : (view.term ? '教务课程' : '课程信息'), ...info),
+      section('actions', '快捷操作', ...actions, button('overlap', '在该时段添加课程')),
+    ],
   }
-  return frame({ ...current(view), screen: 'calendar', month: shown, firstWeek },
-    section('calendar_view', '教学日历',
-      { id: 'month', type: 'pager', label: `${Math.floor(shown / 12)} 年 ${shown % 12 + 1} 月`,
-        index: shown - first + 1, count: last - first + 1 },
-      { id: 'term', type: 'text', label: term, hint: '左侧为教学周。点按日期打开该周课表，未读周将在打开后统计课次。' }),
-    section('dates', '', { id: 'calendar', type: 'grid', label: '选择教学周', rows, columns: days, cells, empty: 0 }),
-    section('calendar_footer', '', button('back', `返回第 ${view.week} 周`)))
+}
+
+export function calendar(view: Week, data: CalendarData, notice = ''): PageFrame {
+  const { term, start, weeks, counts, terms } = data
+  const { short, year } = semester(term)
+  const options = terms ?? [term]
+  const menu: PageNode = { id: 'term', type: 'menu', label: shorten(short, 12), options, selected: options.indexOf(term) }
+  const selection = start === view.start && view.week <= weeks ? view.week : currentWeek(start, weeks)
+  const node: PageNode = {
+    id: 'calendar', type: 'calendar', label: `${year} · 共 ${weeks} 周`, selected: selection,
+    start, counts: counts.map(row => row ? row.join(',') : ''),
+  }
+  const state = { ...current(view), week: selection, weeks, start, term: terms ? term : undefined }
+  return {
+    ...frame({ ...state, screen: 'calendar' },
+      section('calendar_view', '教学日历', node),
+      ...(notice ? [section('feedback', '', { id: 'notice', type: 'text', label: shorten(notice) })] : []),
+      section('toolbar', '', menu)),
+    actions: ['term'],
+  }
 }

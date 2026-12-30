@@ -1,13 +1,34 @@
 import { ServiceError, type Context, type Service } from '@sdjupocket/sdk'
 import type { ScheduleCourse, ScheduleReply, ScheduleRequest } from '@sdjupocket/sdk/schedule'
 
-export function chronological(a: ScheduleCourse, b: ScheduleCourse): number {
-  return a.day - b.day || a.first - b.first || a.last - b.last
+export const times = ['08:10-09:40', '10:00-11:30', '12:30-14:00', '14:20-15:50', '17:30-19:05']
+
+type Slot = Pick<ScheduleCourse, 'first' | 'last' | 'startTime' | 'endTime'>
+
+export function timeRange({ first, last, startTime, endTime }: Slot) {
+  if (startTime && endTime) return startTime + '-' + endTime
+  return times[last - 1] ? times[first - 1].slice(0, 5) + '-' + times[last - 1].slice(-5) : ''
 }
 
-export function period({ day, first, last }: ScheduleCourse): string {
+// The standard range and its omitted representation denote the same lesson.
+export function unusualTime(slot: Slot) {
+  const value = timeRange(slot)
+  return value === timeRange({ first: slot.first, last: slot.last }) ? '' : value
+}
+
+export function chronological(a: ScheduleCourse, b: ScheduleCourse): number {
+  const order = a.day - b.day || a.first - b.first
+  if (order) return order
+  const left = timeRange(a)
+  const right = timeRange(b)
+  return left < right ? -1 : left > right ? 1 : a.last - b.last
+}
+
+export function period(course: ScheduleCourse): string {
+  const { day, first, last } = course
   const range = first === last ? String(first) : `${first}–${last}`
-  return `周${'一二三四五六日'[day - 1]} · 第 ${range} 节`
+  const time = unusualTime(course)
+  return `周${'一二三四五六日'[day - 1]} · 第 ${range} 节` + (time ? ' · ' + time : '')
 }
 
 // A course with two overlaps still counts once. Section numbers are inclusive.

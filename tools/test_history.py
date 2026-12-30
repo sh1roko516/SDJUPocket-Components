@@ -12,12 +12,12 @@ class HistoryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with patch.object(release.time, "time_ns", return_value=2_000_000_000_000_000_000):
-            cls.base = release.previous_catalog(3, None)
+            cls.base = release.previous_catalog(4, None)
         assert cls.base["sequence"] == 2
 
     def setUp(self):
         self.old = deepcopy(self.base)
-        self.new = dict(deepcopy(self.base), sequence=3)
+        self.new = dict(deepcopy(self.base), sequence=4)
         self.row = self.new["entries"][0]
 
     def test_expired_catalog_allows_resigning_unchanged_bytes(self):
@@ -25,17 +25,23 @@ class HistoryTests(unittest.TestCase):
         release.check_history(self.old, self.new)
 
     def test_previous_release_must_be_signed_and_match_tag(self):
-        with self.assertRaises(ValueError):
-            release.previous_catalog(4, None)
+        with self.assertRaisesRegex(ValueError, "release sequence"):
+            release.previous_catalog(3, None)
+        with self.assertRaisesRegex(ValueError, "required"):
+            release.previous_catalog(5, None)
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "catalog-3.json"
+            path = Path(tmp) / "catalog-4.json"
             raw = (release.ROOT / "compat/catalog-2.json").read_bytes()
             path.write_bytes(raw)
-            with self.assertRaisesRegex(ValueError, "tag/index"):
+            with self.assertRaisesRegex(ValueError, "bundled preview"):
                 release.previous_catalog(4, path)
+            with self.assertRaisesRegex(ValueError, "tag/index"):
+                release.previous_catalog(5, path)
             path.write_bytes(b'{"schema":1}')
             with self.assertRaisesRegex(ValueError, "signed"):
-                release.previous_catalog(4, path)
+                release.previous_catalog(5, path)
+            with self.assertRaisesRegex(ValueError, "earlier release"):
+                release.previous_catalog(5, release.ROOT / "compat/catalog-2.json")
 
     def test_identity_and_version_are_monotonic(self):
         for fields in [{"sequence": 2}, {"source": "other"}, {"issuedAtMillis": "1000000000000"}, {"entries": []}]:

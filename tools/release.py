@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SDK = Path(os.getenv("SDJU_COMPONENT_SDK", ROOT.parent / "SDJUPocket-SDK")).resolve()
 PIN = "05a15d7af81ac7dc5f6ede5ec42ede6756312c39b8ec2337a0bd1fdebaa4cccd"
 METADATA = ROOT / "catalog.properties"
-DAY = 86_400_000
+# Catalog 2 was distributed as a preview. 3 was reserved for an offline draft.
+FIRST_RELEASE = 4
 
 
 def require(ok, message):
@@ -47,10 +48,10 @@ def build(sdk, out):
         require(sep and key not in fields and "\\" not in line, "Invalid metadata line")
         fields[key] = value
     sequence = int(fields["sequence"])
-    require(3 <= sequence <= 2**31 - 1, "Sequences 1 and 2 belong to the legacy feed")
+    require(FIRST_RELEASE <= sequence <= 2**31 - 1, "Sequences 1 through 3 are reserved")
     tag = f"catalog-{sequence}"
     packages = out / tag
-    packages.mkdir(parents=True, exist_ok=True)
+    packages.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as work:
         expected = set()
         for n in range(1, int(fields["entries"]) + 1):
@@ -69,7 +70,6 @@ def build(sdk, out):
             require(name not in expected, "Duplicate release asset")
             expected.add(name)
             (packages / name).write_bytes(Path(info["output"]).read_bytes())
-        require({p.name for p in packages.iterdir()} <= expected | {"index.json"}, "Unexpected release asset")
         reference = Path(work) / "unsigned.json"
         subprocess.run(["java", str(sdk / "catalog/SignCatalog.java"), str(METADATA), str(packages),
                         str(reference), "--unsigned"], stdout=subprocess.DEVNULL, check=True)
@@ -118,10 +118,9 @@ def check_signatures(public, signatures, payload, fingerprint, assets=()):
             raise ValueError("Signature verification failed: " + result.stderr.decode(errors="replace").splitlines()[0])
 
 
-def verify(raw, packages, reference, fingerprint=PIN):
-    body, proof = parse(raw)
+def check_snapshot(body, proof, packages, reference, fingerprint):
+    """Match the signed metadata and every archive, including for historical rebuilds."""
     issued, expires = int(body["issuedAtMillis"]), int(body["expiresAtMillis"])
-    require(issued <= time.time_ns() // 1_000_000 < expires, "Catalog is not current")
     lifetime = int(reference["expiresAtMillis"]) - int(reference["issuedAtMillis"])
     require(expires - issued == lifetime, "Invalid catalog lifetime")
     require(all(int(e["updatedAtMillis"]) <= issued for e in body["entries"]), "Entry newer than catalog")
@@ -129,12 +128,20 @@ def verify(raw, packages, reference, fingerprint=PIN):
     require(json.dumps(body, sort_keys=True) == json.dumps(expected, sort_keys=True), "Catalog does not match source")
     assets = [str(packages / e["file"]) for e in reference["entries"]]
     check_signatures(*proof, fingerprint, assets)
+
+
+def verify(raw, packages, reference, fingerprint=PIN):
+    body, proof = parse(raw)
+    now = time.time_ns() // 1_000_000
+    require(int(body["issuedAtMillis"]) <= now < int(body["expiresAtMillis"]), "Catalog is not current")
+    check_snapshot(body, proof, packages, reference, fingerprint)
     return body
 
 
 def previous_catalog(sequence, previous):
-    if sequence == 3:
-        require(previous is None, "Catalog 3 uses the bundled preview baseline")
+    require(sequence >= FIRST_RELEASE, "Expected a release sequence")
+    if sequence == FIRST_RELEASE:
+        require(previous is None, "Catalog 4 uses the bundled preview baseline")
         raw = (ROOT / "compat/catalog-2.json").read_bytes()
         require(hashlib.sha256(raw).hexdigest() == "2d05aa852391a18a27f043e45aef2739589c0156aae0b774e3499d7015f07972",
                 "Changed preview baseline")
@@ -149,6 +156,8 @@ def previous_catalog(sequence, previous):
     check_signatures(*proof, PIN)
     # Expiry disallows new installs. It never erases restrictions on the next release.
     require(old["schema"] == 1 and tag == f"catalog-{old['sequence']}", "Previous tag/index mismatch")
+    if sequence > FIRST_RELEASE:
+        require(FIRST_RELEASE <= old["sequence"] < sequence, "Expected an earlier release, not a preview or draft")
     return old
 
 
@@ -195,25 +204,53 @@ def check_history(old, current):
                 all(blocked(slug, v) for v in history), "Lost revocation history")
 
 
+def assemble(sdk, out, raw=None, previous=None):
+    """Validate in isolation before touching any existing release assets."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder, reference = build(sdk, Path(tmp))
+        target = out / folder.name
+        index = target / "index.json"
+        if index.exists():
+            existing = index.read_bytes()
+            require(raw is None or raw == existing, "Cannot replace a signed index in place")
+            raw = existing
+        if raw is None and previous is not None and previous.name == f"{folder.name}.json":
+            # A docs-only push may rebuild the latest release. Authenticate every byte
+            # even after expiry, but never copy this historical index into the output.
+            with previous.open("rb") as file:
+                check_snapshot(*parse(file.read(256 * 1024 + 1)), folder, reference, PIN)
+        else:
+            current = reference if raw is None else verify(raw, folder, reference)
+            check_history(previous_catalog(current["sequence"], previous), current)
+
+        target.mkdir(parents=True, exist_ok=True)
+        assets = {path.name: path for path in folder.iterdir()}
+        for path in target.iterdir():
+            if path != index:
+                require(path.name in assets and path.is_file(), "Unexpected release asset")
+                require(path.read_bytes() == assets[path.name].read_bytes(), "Conflicting release asset")
+        for name, path in assets.items():
+            if not (target / name).exists():
+                with (target / name).open("xb") as file:
+                    file.write(path.read_bytes())
+        if raw is not None and not index.exists():
+            with index.open("xb") as file:
+                file.write(raw)
+        return target
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("command", choices=["build", "verify"])
     cli.add_argument("--sdk", type=Path, default=SDK)
     cli.add_argument("--index", type=Path, help="signed catalog, or - for stdin")
-    cli.add_argument("--previous", type=Path, help="verified against the previous catalog-<sequence>.json")
+    cli.add_argument("--previous", type=Path, help="latest released catalog-<sequence>.json")
     args = cli.parse_args()
     require((args.command == "verify") == (args.index is not None), "Only verify requires --index")
-    folder, reference = build(checked_sdk(args.sdk.resolve()), ROOT / "dist")
+    raw = None
     if args.index is not None:
         raw = sys.stdin.buffer.read() if str(args.index) == "-" else args.index.read_bytes()
-        signed = verify(raw, folder, reference)
-        check_history(previous_catalog(signed["sequence"], args.previous), signed)
-        (folder / "index.json").write_bytes(raw)
-    else:
-        if (folder / "index.json").exists():
-            reference = verify((folder / "index.json").read_bytes(), folder, reference)
-        if reference["sequence"] == 3 or args.previous:
-            check_history(previous_catalog(reference["sequence"], args.previous), reference)
+    folder = assemble(checked_sdk(args.sdk.resolve()), ROOT / "dist", raw, args.previous)
     print(folder.name)
 
 

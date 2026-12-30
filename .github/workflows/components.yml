@@ -51,19 +51,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          prior=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | sort -V | tail -n 1)
+          history=()
+          if [[ -z "$prior" ]]; then
             prior=catalog-2
-            history=()
-            if ! grep -qx 'sequence=3' catalog.properties; then
-              prior=$(gh release view --json tagName --jq .tagName)
-              [[ "$prior" =~ ^catalog-[1-9][0-9]*$ ]]
-              gh release download "$prior" --pattern index.json --output "$RUNNER_TEMP/$prior.json"
-              history=(--previous "$RUNNER_TEMP/$prior.json")
-            fi
-            echo "prior=$prior" >> "$GITHUB_OUTPUT"
+          else
+            [[ "$prior" =~ ^catalog-[1-9][0-9]*$ ]]
+            gh release download "$prior" --pattern index.json --output "$RUNNER_TEMP/$prior.json"
+            history=(--previous "$RUNNER_TEMP/$prior.json")
+          fi
+          echo "prior=$prior" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             tag=$(printf '%s' "$SIGNED_INDEX" | python3 -B tools/release.py verify --index - "${history[@]}")
           else
-            tag=$(python3 -B tools/release.py build)
+            # build can reproduce the same published sequence, without shipping an index.
+            tag=$(python3 -B tools/release.py build "${history[@]}")
           fi
           [[ "$tag" =~ ^catalog-[1-9][0-9]*$ ]]
           echo "tag=$tag" >> "$GITHUB_OUTPUT"

@@ -1,0 +1,10 @@
+{
+  "type": "group",
+  "children": [
+    {"type": "ifSetting", "field": "memo", "equals": "on", "children": [
+      {"type": "status", "text": "课前准备"},
+      {"type": "settingText", "field": "note"}
+    ]},
+    {"type": "scheduleWeek"}
+  ]
+}

@@ -1,12 +1,14 @@
 """Build from the pinned SDK. Exercise verification with an ephemeral, never-trusted signer."""
-import hashlib
 import base64
+from functools import partial
+import hashlib
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import release
 
@@ -18,10 +20,11 @@ class ComponentTests(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
         cls.sdk = release.checked_sdk(release.SDK)
+        cls.preview = release.previous_catalog(4, None)
         cls.folder, cls.reference = release.build(cls.sdk, cls.root)
         cls.index = cls.root / "demo.json"
         subprocess.run(["java", str(cls.sdk / "catalog/SignCatalog.java"), str(release.METADATA),
-                        str(cls.folder), str(cls.index), "--demo"], check=True)
+                        str(cls.folder), str(cls.index), "--demo"], check=True, stdout=subprocess.DEVNULL)
         cls.demo = cls.index.read_bytes()
         cls.body = json.loads(base64.b64decode("".join(json.loads(cls.demo)["payload"])))
         cls.fingerprint = hashlib.sha256(base64.b64decode(cls.body["publicKey"])).hexdigest()
@@ -32,6 +35,24 @@ class ComponentTests(unittest.TestCase):
         current = next(e for e in self.reference["entries"] if e["id"] == baseline["id"])
         self.assertEqual(current["permissions"], baseline["permissions"])
         self.assertEqual(current["apiMin"], 5)
+        self.assertEqual("0.1.2", current["version"])
+        self.assertEqual(2695, current["size"])
+        self.assertEqual("b1b45899403b80f62d2352d754f722e0f670152fc050e2ef0ad6e5c1403065e8", current["sha256"])
+
+    def test_two_independent_packages_and_permissions(self):
+        day, week = self.reference["entries"]
+        self.assertEqual("pocket.components.studyday", day["id"])
+        self.assertEqual("pocket.components.weekview", week["id"])
+        self.assertEqual(("一周课程", "0.1.0", "week-view-0.1.0.sdplugin"),
+                         (week["name"], week["version"], week["file"]))
+        self.assertEqual((6, 6), (week["apiMin"], week["apiMax"]))
+        self.assertEqual(["schedule.week.read"], week["permissions"])
+        self.assertTrue(set(day["permissions"]).isdisjoint(week["permissions"]))
+        self.assertEqual({day["file"], week["file"]}, {path.name for path in self.folder.iterdir()})
+        for row in (day, week):
+            package = (self.folder / row["file"]).read_bytes()
+            self.assertEqual(row["size"], len(package))
+            self.assertEqual(row["sha256"], hashlib.sha256(package).hexdigest())
 
     def test_existing_card_choices_migrate_without_user_review(self):
         def settings(project):
@@ -64,20 +85,126 @@ class ComponentTests(unittest.TestCase):
         # Only the test path pins the ephemeral public key.
         with self.assertRaisesRegex(ValueError, "Signature verification failed"):
             release.verify(self.demo, self.folder, self.reference)
-        release.verify(self.demo, self.folder, self.reference, self.fingerprint)
+        current = release.verify(self.demo, self.folder, self.reference, self.fingerprint)
+        release.check_history(self.preview, current)
+
+    def test_newer_build_requires_the_matching_signed_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sequence = self.reference["sequence"]
+            path = Path(tmp) / f"catalog-{sequence}.json"
+            path.write_bytes(self.demo)
+            metadata = Path(tmp) / "next.properties"
+            content = release.METADATA.read_text(encoding="utf-8")
+            metadata.write_text(content.replace(f"sequence={sequence}", f"sequence={sequence + 1}"), encoding="utf-8")
+            with patch.object(release, "METADATA", metadata), patch.object(release, "PIN", self.fingerprint):
+                with self.assertRaisesRegex(ValueError, "previous Release index is required"):
+                    release.assemble(self.sdk, Path(tmp))
+                target = release.assemble(self.sdk, Path(tmp), previous=path)
+            self.assertEqual(f"catalog-{sequence + 1}", target.name)
+            self.assertEqual({row["file"] for row in self.reference["entries"]}, {p.name for p in target.iterdir()})
+
+    def test_published_snapshot_can_only_be_rebuilt_unchanged_without_an_index(self):
+        source = release.METADATA.read_text(encoding="utf-8")
+        for sequence in (4, 5):
+            with self.subTest(sequence=sequence), tempfile.TemporaryDirectory() as tmp:
+                metadata = Path(tmp) / "published.properties"
+                content = source.replace(f"sequence={self.reference['sequence']}", f"sequence={sequence}")
+                metadata.write_text(content, encoding="utf-8")
+                previous = Path(tmp) / f"catalog-{sequence}.json"
+                subprocess.run(["java", str(self.sdk / "catalog/SignCatalog.java"), str(metadata),
+                                str(self.folder), str(previous), "--demo"], check=True, stdout=subprocess.DEVNULL)
+                raw = previous.read_bytes()
+                body, proof = release.parse(raw)
+                pin = hashlib.sha256(release.decode(proof[0])).hexdigest()
+                with patch.object(release, "METADATA", metadata), patch.object(release, "PIN", pin):
+                    expired = int(body["expiresAtMillis"]) * 1_000_000
+                    with patch.object(release.time, "time_ns", return_value=expired):
+                        target = release.assemble(self.sdk, Path(tmp), previous=previous)
+                    self.assertEqual({row["file"] for row in body["entries"]}, {p.name for p in target.iterdir()})
+
+                    # Even a current, properly signed index cannot be published again.
+                    verifier = partial(release.verify, fingerprint=pin)
+                    with patch.object(release, "verify", wraps=verifier):
+                        with self.assertRaisesRegex(ValueError, "bundled preview|earlier release"):
+                            release.assemble(self.sdk, Path(tmp), raw, previous)
+                    self.assertFalse((target / "index.json").exists())
+
+                    metadata.write_text(content.replace("review=", "review=changed "), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "does not match source"):
+                        release.assemble(self.sdk, Path(tmp), previous=previous)
+
+    def test_next_release_checks_both_components_by_identity_not_position(self):
+        sequence = self.reference["sequence"]
+        path = self.root / f"catalog-{sequence}.json"
+        path.write_bytes(self.demo)
+        with patch.object(release, "PIN", self.fingerprint):
+            previous = release.previous_catalog(sequence + 1, path)
+        rows = list(reversed(previous["entries"]))
+        current = dict(previous, sequence=sequence + 1, entries=rows)
+        release.check_history(previous, current)
+        for remaining in rows:
+            with self.subTest(id=remaining["id"]), self.assertRaisesRegex(ValueError, "Missing channel"):
+                release.check_history(previous, dict(current, entries=[remaining]))
+        for i in range(len(rows)):
+            changed = rows.copy()
+            changed[i] = dict(rows[i], sha256="0" * 64)
+            with self.subTest(id=rows[i]["id"]), self.assertRaisesRegex(ValueError, "changed content"):
+                release.check_history(previous, dict(current, entries=changed))
 
     def test_wrong_sequence_and_split_payload(self):
         with self.assertRaisesRegex(ValueError, "does not match"):
             release.verify(self.demo, self.folder, dict(self.reference, sequence=0), self.fingerprint)
+        reversed_rows = list(reversed(self.reference["entries"]))
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            release.verify(self.demo, self.folder, dict(self.reference, entries=reversed_rows), self.fingerprint)
         changed = json.loads(self.demo)
         payload = changed["payload"]
         payload[:1] = [payload[0][:1], payload[0][1:]]
         with self.assertRaisesRegex(ValueError, "chunk boundary"):
             release.verify(json.dumps(changed).encode(), self.folder, self.reference, self.fingerprint)
 
-    def test_changed_archive_is_rejected(self):
+    def test_changed_archive_is_rejected_in_either_position(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for row in self.reference["entries"]:
-                (Path(tmp) / row["file"]).write_bytes((self.folder / row["file"]).read_bytes() + b"x")
-            with self.assertRaisesRegex(ValueError, "Signature verification failed"):
-                release.verify(self.demo, Path(tmp), self.reference, self.fingerprint)
+            rows = self.reference["entries"]
+            for changed in rows:
+                for row in rows:
+                    data = (self.folder / row["file"]).read_bytes()
+                    (Path(tmp) / row["file"]).write_bytes(data + b"x" if row == changed else data)
+                with self.subTest(id=changed["id"]), self.assertRaisesRegex(ValueError, "Signature verification"):
+                    release.verify(self.demo, Path(tmp), self.reference, self.fingerprint)
+
+    def test_existing_index_prevents_mixed_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / self.folder.name
+            folder.mkdir()
+            previous = (release.ROOT / "compat/catalog-2.json").read_bytes()
+            (folder / "index.json").write_bytes(previous)
+            with self.assertRaises(ValueError):
+                release.assemble(self.sdk, Path(tmp))
+            self.assertEqual({"index.json": previous}, {p.name: p.read_bytes() for p in folder.iterdir()})
+
+    def test_assemble_writes_only_verified_assets_and_rechecks_existing_index(self):
+        # Use the verified preview as a fixed history fixture, even when the live sequence advances.
+        verifier = partial(release.verify, fingerprint=self.fingerprint)
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(release, "verify", wraps=verifier) as verify,
+              patch.object(release, "previous_catalog", return_value=self.preview)):
+            target = release.assemble(self.sdk, Path(tmp), self.demo)
+            expected = {path.name: path.read_bytes() for path in self.folder.iterdir()}
+            expected["index.json"] = self.demo
+            self.assertEqual(expected, {path.name: path.read_bytes() for path in target.iterdir()})
+            with patch.object(release.time, "time_ns", return_value=int(self.body["expiresAtMillis"]) * 1_000_000):
+                with self.assertRaisesRegex(ValueError, "not current"):
+                    release.assemble(self.sdk, Path(tmp))
+            self.assertEqual(2, verify.call_count)
+            self.assertEqual(expected, {path.name: path.read_bytes() for path in target.iterdir()})
+
+    def test_conflicting_or_extra_asset_cannot_be_overwritten_or_shipped(self):
+        for name in ("obsolete.sdplugin", self.reference["entries"][1]["file"]):
+            with (self.subTest(name=name), tempfile.TemporaryDirectory() as tmp,
+                  patch.object(release, "previous_catalog", return_value=self.preview)):
+                target = Path(tmp) / self.folder.name
+                target.mkdir()
+                (target / name).write_bytes(b"old package")
+                with self.assertRaisesRegex(ValueError, "release asset"):
+                    release.assemble(self.sdk, Path(tmp))
+                self.assertEqual({name: b"old package"}, {p.name: p.read_bytes() for p in target.iterdir()})

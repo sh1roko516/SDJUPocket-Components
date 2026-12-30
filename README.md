@@ -4,7 +4,7 @@
 
 ## 安装和升级
 
-从应用「更多 → 个性化 → 扩展管理 → 官方组件」进入。首次使用点击「在线获取目录」，已有索引时进入目录点击「检查更新」。选择想用的组件，预览后确认安装并按需授权。两个组件可以单独安装和停用。
+从应用「更多 → 个性化 → 扩展管理 → 官方组件」进入。首次使用点击「在线获取目录」，已有索引时进入目录点击「检查更新」。选择想用的组件，预览后确认安装并按需授权。三个组件可以分别安装、授权和停用。
 
 本分支的 `catalog-4` 是待发布快照。合入源码不会自动发布。正式发行后也可从 [Releases](https://github.com/sh1roko516/SDJUPocket-Components/releases) 下载同一发行版的 `index.json` 和所需的 `.sdplugin`，通过官方组件入口离线导入。不要混用不同发行版的索引和包。
 
@@ -12,6 +12,11 @@
 | --- | --- | --- | --- |
 | [课业速览](components/study-day) | 0.1.2 | 将下一节课与待交作业放在同一卡片。可调整顺序、隐藏标题、只显示优先项或添加备忘 | 本机已授权的课程及作业摘要。组件不能联网 |
 | [一周课程](components/week-view) | 0.1.0 | 在概览卡片和独立页面按周一至周日查看本周课程，可选课前便签 | 本机缓存的本周课程名称、时间和地点。组件不能联网 |
+| [考试摘要](components/exam-summary) | 0.1.0 | 在概览的「考试安排」卡片显示最近一场或三场考试，点卡片进入考试安排 | 由宿主按原卡片设置显示名称、时间、地点、座位号、类型和待参加总数。组件不能联网 |
+
+**考试摘要**需要支持 API 7 的宿主。安装并授予 `academic.exams.summary.read` 后启用组件，打开「更多 → 工作区 → 卡片」，点「考试安排」旁的齿轮，在「展示组件」中选择「考试摘要」。沿用原卡片的位置、宽度以及显示地点、类型、座位号和最近三场考试的四个开关。默认显示一场，座位号需主动开启且教务系统已公布才会显示。暂停组件、撤权或移除后，原卡片使用内置展示。
+
+[考试摘要的视图](components/exam-summary/views/summary.json) 将地点和座位号放在同一行，类型和待参加总数放在另一行。紧凑卡片分行显示，总数只在最后一场下方出现。组件无法获取原始教务记录。旧版倒计时权限 `academic.exams.read` 不会自动授予考试摘要权限。社区开发者可使用同一个 `examSummary` 节点调整字段顺序与分组。
 
 **一周课程**需要支持 API 6 的宿主，只申请 `schedule.week.read`，与「下一节课」分开授权。已缓存且当天无课时显示「无课」，缺少数据时提示暂无缓存。每天最多显示 16 节，超过时标出省略数量。可在概览和独立页面分别打开「显示课前便签」，填写要带的材料。便签默认关闭，只在界面中显示，不发送通知。
 
@@ -21,22 +26,23 @@
 
 ## 在本地构建
 
-需要 Python 3.10+、JDK 17+ 和 Git。将 SDK 独立克隆到本仓库的同级目录，检出 [sdk-revision](sdk-revision) 中固定的 SDK 0.8.0 提交。使用已有 SDK 工作区时，建议单独创建一个工作树以免影响自己的开发分支。
+需要 Python 3.10+、JDK 17+ 和 Git。将 SDK 独立克隆到本仓库的同级目录，检出 [sdk-revision](sdk-revision) 中固定的 SDK 0.9.0 提交。使用已有 SDK 工作区时，建议单独创建一个工作树以免影响自己的开发分支。
 
 ```sh
 git clone https://github.com/sh1roko516/SDJUPocket-SDK.git ../SDJUPocket-SDK
-git -C ../SDJUPocket-SDK switch --detach 2904c0cefa868369e1cbaf380c097b3edaee5084
+git -C ../SDJUPocket-SDK switch --detach 7f91c176c1ee571899209c7839b574c4f7deb20a
 python -B tools/release.py build
 python -B -m unittest discover -s tools -v
 ```
 
-构建只读取本地文件。工具按 [catalog.properties](catalog.properties) 检查每个组件的标识、名称、版本、API、来源、权限和 SHA-256。成功后，`dist/catalog-4/` 包含 `study-day-0.1.2.sdplugin` 和 `week-view-0.1.0.sdplugin`。SDK 路径可以通过环境变量 `SDJU_COMPONENT_SDK` 指定。测试使用临时签名身份和合成课表，无需正式密钥或学校账号。
+构建只读取本地文件。工具按 [catalog.properties](catalog.properties) 检查每个组件的标识、名称、版本、API、来源、权限和 SHA-256。成功后，`dist/catalog-4/` 包含 `study-day-0.1.2.sdplugin`、`week-view-0.1.0.sdplugin` 和 `exam-summary-0.1.0.sdplugin`。SDK 路径可以通过环境变量 `SDJU_COMPONENT_SDK` 指定。测试使用临时签名身份和合成课表、考试安排，无需正式密钥或学校账号。
 
 独立预览与复现旧版可使用以下命令。
 
 ```sh
 python ../SDJUPocket-SDK/sdk/sdplugin dev components/study-day --fixture assignments-next --out-dir dist
 python ../SDJUPocket-SDK/sdk/sdplugin dev components/week-view --replay week-current,week-empty,week-partial,week-overflow,offline,source-unavailable,revoked --out-dir dist
+python ../SDJUPocket-SDK/sdk/sdplugin dev components/exam-summary --replay exams-next,exam-summary-three,exam-summary-compact,exam-summary-hidden,exam-summary-pending,exams-empty,exam-summary-loading,exam-summary-refreshing,offline,source-unavailable,revoked --out-dir dist
 python ../SDJUPocket-SDK/sdk/sdplugin build compat/study-day-0.1.1 --out-dir dist
 ```
 
@@ -51,7 +57,7 @@ python -B tools/release.py plan
 python -B tools/release.py plan --json
 ```
 
-当前从目录 2 升到目录 4，报告按组件 ID 和渠道对照版本、上下架状态、最低 API、权限增减、文件名和摘要。课业速览 0.1.1 升到 0.1.2 后未增加权限，允许保留上一版回退。新加入的一周课程要求 API 6，申请 `schedule.week.read`。同一组件各渠道的撤回和最低安全版本共同生效。
+当前从目录 2 升到目录 4，报告按组件 ID 和渠道对照版本、上下架状态、最低 API、权限增减、文件名和摘要。课业速览 0.1.1 升到 0.1.2 后未增加权限，允许保留上一版回退。一周课程要求 API 6，申请 `schedule.week.read`。考试摘要要求 API 7，单独申请 `academic.exams.summary.read`。只支持 API 6 的宿主仍可使用前两个组件。`plan` 和 `build` 会检查所有上架条目的最低 API，要求不超过本仓的目标宿主 API 7。原样复现已发行的历史包不受此项限制。同一组件各渠道的撤回和最低安全版本共同生效。
 
 | JSON 字段 | 审阅要点 |
 | --- | --- |
@@ -86,7 +92,7 @@ python -B tools/release.py verify --index dist/signed-5.json --previous dist/cat
 
 即使上次目录已过期，历史限制仍然有效。验证工具会拒绝改名换源、漏掉旧渠道、降低安全版本下限、遗漏撤回、篡改同版本内容、回退签发时间或降低组件版本。普通下架请显式标注 `delisted`，安全撤回使用 `revoked`，并保留已撤回版本或提高安全下限。
 
-签后运行 `verify` 时，工具先核对官方签名、仓库元数据与历史限制，再自动调用 SDK 0.8.0 的 `sdplugin preflight`。预检使用固定的官方公钥指纹和目标宿主 API 6，在临时目录逐一读取真实安装包，验证签名、摘要、清单和兼容范围。任一步骤失败都不会写入发行目录。通过文件传入签名索引和工作流通过标准输入传入索引使用相同的检查，命令成功时仅输出目录标签。
+签后运行 `verify` 时，工具先核对官方签名、仓库元数据与历史限制，再自动调用 SDK 0.9.0 的 `sdplugin preflight`。预检使用固定的官方公钥指纹和目标宿主 API 7，在临时目录逐一读取真实安装包，验证签名、摘要、清单和兼容范围。任一步骤失败都不会写入发行目录。通过文件传入签名索引和工作流通过标准输入传入索引使用相同的检查，命令成功时仅输出目录标签。
 
 4. 验证通过后，`dist/catalog-<序号>/` 同时包含签名索引和全部组件包。工具会先在临时目录重建。若目标目录已含签名索引，会重新验签并检查有效期，遇到冲突包、额外文件或不同索引时停止，保留原文件。要对外发行，在本仓库使用已登录且有工作流权限的 GitHub CLI 执行下列命令，以目录 4 为例。只提交公开的签名索引，工作流不接收私钥。
 

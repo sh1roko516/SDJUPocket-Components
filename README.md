@@ -21,11 +21,11 @@
 
 ## 在本地构建
 
-需要 Python 3.10+、JDK 17+ 和 Git。将 SDK 独立克隆到本仓库的同级目录，检出 [sdk-revision](sdk-revision) 中固定的提交。使用已有 SDK 工作区时，建议单独创建一个工作树以免影响自己的开发分支。
+需要 Python 3.10+、JDK 17+ 和 Git。将 SDK 独立克隆到本仓库的同级目录，检出 [sdk-revision](sdk-revision) 中固定的 SDK 0.8.0 提交。使用已有 SDK 工作区时，建议单独创建一个工作树以免影响自己的开发分支。
 
 ```sh
 git clone https://github.com/sh1roko516/SDJUPocket-SDK.git ../SDJUPocket-SDK
-git -C ../SDJUPocket-SDK switch --detach 5b75fce4e081846caa5dc312786acba32611e62f
+git -C ../SDJUPocket-SDK switch --detach 2904c0cefa868369e1cbaf380c097b3edaee5084
 python -B tools/release.py build
 python -B -m unittest discover -s tools -v
 ```
@@ -85,6 +85,8 @@ python -B tools/release.py verify --index dist/signed-5.json --previous dist/cat
 ```
 
 即使上次目录已过期，历史限制仍然有效。验证工具会拒绝改名换源、漏掉旧渠道、降低安全版本下限、遗漏撤回、篡改同版本内容、回退签发时间或降低组件版本。普通下架请显式标注 `delisted`，安全撤回使用 `revoked`，并保留已撤回版本或提高安全下限。
+
+签后运行 `verify` 时，工具先核对官方签名、仓库元数据与历史限制，再自动调用 SDK 0.8.0 的 `sdplugin preflight`。预检使用固定的官方公钥指纹和目标宿主 API 6，在临时目录逐一读取真实安装包，验证签名、摘要、清单和兼容范围。任一步骤失败都不会写入发行目录。通过文件传入签名索引和工作流通过标准输入传入索引使用相同的检查，命令成功时仅输出目录标签。
 
 4. 验证通过后，`dist/catalog-<序号>/` 同时包含签名索引和全部组件包。工具会先在临时目录重建。若目标目录已含签名索引，会重新验签并检查有效期，遇到冲突包、额外文件或不同索引时停止，保留原文件。要对外发行，在本仓库使用已登录且有工作流权限的 GitHub CLI 执行下列命令，以目录 4 为例。只提交公开的签名索引，工作流不接收私钥。
 

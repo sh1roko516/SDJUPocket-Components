@@ -2,6 +2,11 @@
 
 ## 未发布
 
+### Dev 40 页面插件 · 复习计划
+
+- 新增[两版可独立构建的 TypeScript 示例](platform-preview/review)，共用 `pocket.review`、格式 6 的 `page@1` 入口和 `local.storage` 权限。1.0.0 按课程保存三项勾选记录。1.1.0 按课程或阶段组织九项任务，可筛选进度、展开要点、调整本轮时长目标和确认重置。
+- 由宿主呈现进度、选项和分组展开动画。两版使用各自的本地记录，适合验证同一签名的更新和回退。构建和测试独立于正式版组件目录。
+
 ### 考试摘要 0.1.0
 
 - 新增独立的 `exam-summary-0.1.0.sdplugin`，要求宿主 API 7，与社区插件使用同一个 `examSummary` 节点和 `academic.exams.summary.read` 权限。原有 `academic.exams.read` 权限保持原范围。

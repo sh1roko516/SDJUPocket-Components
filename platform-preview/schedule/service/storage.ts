@@ -1,0 +1,151 @@
+import type { Context } from '@sdjupocket/sdk'
+import { scheduleService, type ScheduleCourse, type ScheduleReply } from '@sdjupocket/sdk/schedule'
+import { checkRules, type ScheduleRule } from '@sdjupocket/sdk/schedule/workspace'
+
+export class ScheduleError extends Error {}
+
+// Each invocation has 32 bridge messages; at most 13 reads, 9 writes and 6 other messages.
+// Chunks share the host transaction. A short replacement never reuses a stale tail.
+const CACHE_KEYS = 9
+const RULE_KEYS = 4
+
+function width(char: string): number {
+  const point = char.codePointAt(0)!
+  return point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4
+}
+
+export function fits(value: unknown, bytes = 4096) {
+  for (const char of JSON.stringify(value)) {
+    bytes -= width(char)
+    if (bytes < 0) return false
+  }
+  return true
+}
+
+function chunks(value: unknown): string[] {
+  const parts = []
+  let part = ''
+  let bytes = 1 // The first character of the first chunk is the total number of chunks.
+  for (const char of JSON.stringify(value)) {
+    const size = width(char)
+    if (bytes + size > 2048) {
+      parts.push(part)
+      part = ''
+      bytes = 0
+    }
+    part += char
+    bytes += size
+  }
+  parts.push(part)
+  parts[0] = parts.length + parts[0]
+  return parts
+}
+
+async function load(ctx: Context, key: string, limit: number) {
+  const first = await ctx.storage.get(key + 0)
+  if (first === null) return null
+  const count = Number(first[0])
+  if (!Number.isInteger(count) || count < 1 || count > limit) throw new TypeError('Invalid chunk count')
+  let text = first.slice(1)
+  for (let i = 1; i < count; i++) {
+    const part = await ctx.storage.get(key + i)
+    if (part === null) throw new TypeError('Missing chunk')
+    text += part
+  }
+  const value = JSON.parse(text)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid snapshot')
+  return value
+}
+
+async function store(ctx: Context, key: string, parts: string[]) {
+  for (const [i, part] of parts.entries()) await ctx.storage.set(key + i, part)
+}
+
+export interface RuleBook {
+  revision: number
+  terms: Record<string, ScheduleRule[]>
+}
+
+export async function loadRules(ctx: Context): Promise<RuleBook> {
+  try {
+    const data = await load(ctx, 'rules', RULE_KEYS)
+    if (data === null) return { revision: 0, terms: {} }
+    if (!Number.isSafeInteger(data.revision) || data.revision < 0 ||
+        !data.terms || typeof data.terms !== 'object' || Array.isArray(data.terms)) throw new TypeError()
+    for (const key of Object.keys(data.terms)) {
+      if (!/^\d{4}-\d\d-\d\d$/.test(key)) throw new TypeError()
+      checkRules(data.terms[key])
+    }
+    return data
+  } catch (error) {
+    if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error
+    throw new ScheduleError('本地规则无法读取，已保留原记录。请在插件设置中检查数据。')
+  }
+}
+
+export async function saveRules(ctx: Context, book: RuleBook) {
+  const parts = chunks(book)
+  if (parts.length > RULE_KEYS) throw new ScheduleError('规则存储已满，请删除不再使用的规则。')
+  await store(ctx, 'rules', parts)
+}
+
+export interface Archive {
+  source: string
+  version: string
+  rows: ScheduleReply[]
+}
+
+// Repeated lessons normally have the same fields each week. Store one copy of each distinct
+// raw lesson and retain the order of complete weeks. Never persist user edits in this table.
+function pack(archive: Archive) {
+  const { term, start, weeks } = archive.rows[0]
+  const pool: ScheduleCourse[] = []
+  const indices = new Map<string, number>()
+  const rows = archive.rows.map(({ week, courses }) => [week, ...courses.map(item => {
+    const key = JSON.stringify(item)
+    if (!indices.has(key)) {
+      indices.set(key, pool.length)
+      pool.push(item)
+    }
+    return indices.get(key)
+  })])
+  return { source: archive.source, version: archive.version, term, start, weeks, pool, rows }
+}
+
+export async function loadCache(ctx: Context, source: string): Promise<Archive | undefined> {
+  try {
+    const data = await load(ctx, 'cache', CACHE_KEYS)
+    if (data?.source !== source) return
+    const { term, start, weeks, version, pool, rows } = data
+    if (typeof version !== 'string' || !/^[a-z0-9-]{1,32}$/.test(version) ||
+        !Array.isArray(pool) || !Array.isArray(rows) || rows.length < 1 || rows.length > 30) return
+    const raw: ScheduleReply[] = []
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length < 1 || row.length > 21) return
+      const [week, ...indices] = row
+      if (raw.some(item => item.week === week)) return
+      const courses = indices.map(i => Number.isInteger(i) ? pool[i] : null)
+      raw.push(scheduleService.reply({ term, start, weeks, week, courses }))
+    }
+    return { source, version, rows: raw }
+  } catch (error) {
+    // Invalid cached data is recoverable from the source. Rule corruption is handled separately.
+    if (!(error instanceof TypeError || error instanceof SyntaxError)) throw error
+  }
+}
+
+export async function cacheWeek(ctx: Context, source: string, previous: Archive | undefined, row: ScheduleReply) {
+  const prior = (previous?.rows ?? []).filter(item =>
+    item.week !== row.week && item.term === row.term && item.start === row.start && item.weeks === row.weeks)
+  // A stale-interaction token, never used in place of the host's authorization checks.
+  const version = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12)
+  const archive = { source, version, rows: [row, ...prior] }
+  let parts = chunks(pack(archive))
+  while (parts.length > CACHE_KEYS && archive.rows.length > 1) {
+    archive.rows.pop()
+    parts = chunks(pack(archive))
+  }
+  if (parts.length > CACHE_KEYS) throw new ScheduleError('本周课表超出可用缓存空间。')
+  await store(ctx, 'cache', parts)
+  return archive
+}

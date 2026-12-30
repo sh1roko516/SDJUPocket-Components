@@ -4,6 +4,7 @@ import test from 'node:test'
 
 const source = 'schedule.source@1'
 const service = 'schedule.service@1'
+const workspace = 'schedule.workspace@1'
 const ids = ['c', 'a', 'b'].map(c => c.repeat(64))
 const math = { id: 'M101', name: '高等数学', teacher: '林老师', room: 'A201', day: 1, first: 1, last: 2 }
 const english = { id: 'E102', name: '大学英语', teacher: '陈老师', room: 'B202', day: 2, first: 3, last: 4 }
@@ -57,19 +58,36 @@ function plugin(id, directory = new URL('../../dist/schedule/' + id + '/', impor
 }
 
 const local = plugin('schedule.local')
-const combine = plugin('schedule.service')
+const servicePlugin = plugin('schedule.service')
+// Legacy read-only contract in a nested trial. Ordinary storage-backed calls have their own suite.
+function combine(input, steps = [], settings = {}) {
+  const trialCall = input.kind === 'run' || input.kind === 'call' && input.capability === service &&
+    JSON.parse(input.payload).week <= 30
+  const activation = [{ op: 'activation' }, { ok: true, value: 'trial' }]
+  return servicePlugin(input, trialCall ? [activation, ...steps] : steps, settings)
+}
+combine.manifest = servicePlugin.manifest
 const page = plugin('page.schedule')
 const event = (state = '', target = '', value = '') => ({
   kind: 'page', capability: '', payload: JSON.stringify({ state, target, value }),
 })
-const show = (reply, target, state) => page(event(state, target), [[query(service, reply.week), ok(reply)]])
+const weekly = data => ({ op: 'week', data, cache: true, version: '1', custom: {} })
+const readWeek = (week, refresh = false) => ({
+  op: 'call', capability: workspace, payload: JSON.stringify({ op: 'week', week, ...(refresh && { refresh }) }),
+})
+const show = (reply, target, state) => {
+  const direction = target === 'next' || target === 'previous'
+  return page(event(state, direction ? 'week' : target, direction ? target : ''), [
+    [readWeek(reply.week, target === 'retry' || target === '@refresh'), ok(weekly(reply))],
+  ])
+}
 const node = (frame, id) => frame.sections.flatMap(section => section.nodes).find(item => item.id === id)
 
 test('三个包分别声明课程来源、可多选的课表服务和只选一个服务的预览页', () => {
   for (const [entry, id, name, requires, provides, mode] of [
     [local, 'schedule.local', '本地课程', [], [source]],
-    [combine, 'schedule.service', '课表服务', [source], [service], 'multiple'],
-    [page, 'page.schedule', '课表预览', [service], [], 'single'],
+    [combine, 'schedule.service', '课表服务', [source], [service, workspace], 'multiple'],
+    [page, 'page.schedule', '课表', [workspace], [], 'single'],
   ]) {
     const spec = entry.manifest
     assert.equal(spec.id, id)
@@ -78,7 +96,7 @@ test('三个包分别声明课程来源、可多选的课表服务和只选一�
     assert.equal(spec.execution, entry === page ? 'page@1' : 'service@1')
     assert.deepEqual(spec.requires, requires)
     assert.deepEqual(spec.provides, provides)
-    assert.deepEqual(spec.permissions, [])
+    assert.deepEqual(spec.permissions, entry === combine ? ['local.storage'] : [])
     assert.deepEqual(spec.dependencies, {})
     assert.deepEqual(spec.requests ?? [], [])
     assert.deepEqual(spec.inputs.map(item => [item.capability, item.mode]), requires.map(cap => [cap, mode]))
@@ -125,10 +143,10 @@ test('不同编号的同一课次只保留一次，同编号的不同课次和�
   assert.equal(text.match(/时间冲突/g).length, 3)
   const frame = await show(result)
   assert.deepEqual(node(frame, 'totals').values, ['第 1 周', '5', '3'])
-  for (let i = 0; i < 5; i++) {
-    assert.equal(node(frame, 'course_' + i).badge, i < 3 ? '时间冲突' : '')
-    assert.equal(node(frame, 'course_' + i).tone, i < 3 ? 'urgent' : 'normal')
-  }
+  assert.deepEqual(node(frame, 'grid').cells.map(cell => [cell.label, cell.tone]), [
+    ['2 门课', 'urgent'], ['3 门课', 'urgent'], ['物理', 'urgent'],
+    ['高等数学', 'accent'], ['大学英语', 'accent'],
+  ])
   for (const change of [{ room: 'A202' }, { name: '数学' }, { day: 2 }, { first: 2 }, { last: 3 }]) {
     const res = await combine(call(service), sources([week(1, math), week(1, { ...duplicate, ...change })]))
     assert.equal(res.courses.length, 2)
@@ -162,8 +180,13 @@ test('缺失、撤权、学期不一致、周次错位、超长或超量时不�
 })
 
 test('两个输入试读只请求候选的第一周，拒绝损坏数据、错误周次和其他能力', async () => {
-  for (const [entry, capability, other] of [[combine, source, service], [page, service, source]]) {
-    const check = reply => entry(trial(capability), [[query(capability), reply]])
+  for (const [entry, capability, other] of [[combine, source, service], [page, workspace, service]]) {
+    const check = reply => {
+      if (entry === combine) return entry(trial(capability), [[query(capability), reply]])
+      const actual = reply.ok && reply.value !== null
+        ? ok({ ...weekly(JSON.parse(reply.value)), version: 'trial', cache: false }) : reply
+      return entry(trial(capability), [[readWeek(1), actual]])
+    }
     assert.match(await check(ok(week(1, english, math))), /第 1 周共 2 次课.*周一.*高等数学/)
     assert.match(await check(ok(week(1))), /本周无课/)
     const long = await check(ok({ ...week(1, { ...math, name: '📚'.repeat(40) }), term: '春'.repeat(48) }))
@@ -176,29 +199,30 @@ test('两个输入试读只请求候选的第一周，拒绝损坏数据、错�
     await assert.rejects(check(denied), { code: 'revoked' })
     await assert.rejects(entry(trial(other)), { code: 'unsupported_service' })
   }
+  await assert.rejects(page(trial(workspace), [[readWeek(1), ok(weekly(week(1)))]]), TypeError)
+  await assert.rejects(page(trial(workspace), [[readWeek(1), ok({ op: 'error', message: '不可用' })]]), TypeError)
 })
 
 test('从第一周向前后换周，按学期限制边界，空周保留导航，更新时保留当前周次', async () => {
   const first = await show(week(1, english, math))
   assert.deepEqual(node(first, 'totals').values, ['第 1 周', '2', '0'])
-  assert.equal(node(first, 'term').hint, '2027-02-22 至 2027-02-28')
-  assert.equal(node(first, 'previous').enabled, 0)
-  assert.equal(node(first, 'next').enabled, 1)
-  assert.deepEqual(node(first, 'course_0'), {
-    id: 'course_0', type: 'record', label: '高等数学', hint: '周一 · 第 1–2 节', detail: 'A201 · 林老师',
-    badge: '', tone: 'normal',
+  assert.match(node(first, 'refresh').hint, /2027-02-22 至 2027-02-28/)
+  assert.equal(node(first, 'week').index, 1)
+  assert.equal(node(first, 'week').count, 18)
+  assert.deepEqual(node(first, 'grid').cells[0], {
+    row: 0, col: 0, span: 2, label: '高等数学', hint: 'A201', tone: 'accent',
   })
   const second = await show(week(2), 'next', first.state)
-  assert.equal(node(second, 'term').hint, '2027-03-01 至 2027-03-07')
+  assert.match(node(second, 'refresh').hint, /2027-03-01 至 2027-03-07/)
   assert.equal(node(second, 'message').label, '本周无课')
-  assert.equal(node(second, 'course_0'), undefined)
+  assert.deepEqual(node(second, 'grid').cells, [])
   for (const action of ['@refresh', '@tick']) assert.deepEqual(await show(week(2), action, second.state), second)
   assert.deepEqual(await show(week(1, math, english), 'previous', second.state), first)
-  const last = await show(week(18), 'next', JSON.stringify({ week: 17, weeks: 18 }))
-  assert.equal(node(last, 'next').enabled, 0)
-  await assert.rejects(page(event(last.state, 'next')), TypeError)
-  await assert.rejects(page(event(first.state, 'previous')), TypeError)
-  await assert.rejects(page(event(first.state, 'next', '1')), TypeError)
+  const last = await show(week(18), 'next', JSON.stringify({ screen: 'week', version: '1', week: 17, weeks: 18 }))
+  assert.equal(node(last, 'week').index, node(last, 'week').count)
+  await assert.rejects(page(event(last.state, 'week', 'next')), TypeError)
+  await assert.rejects(page(event(first.state, 'week', 'previous')), TypeError)
+  await assert.rejects(page(event(first.state, 'week', '1')), TypeError)
   await assert.rejects(page(event(first.state, 'unknown')), TypeError)
   await assert.rejects(page(event('{"week":1,"weeks":31}', 'next')), TypeError)
 })
@@ -207,18 +231,23 @@ test('从第一周向前后换周，按学期限制边界，空周保留导航�
 // instead aborts the transaction and is covered by the Android integration test.
 test('课表返回数据无效时清空过期课程并支持重试或返回首周，最长列表在页面限制内', async () => {
   const first = await show(week(1, math))
-  for (const value of [ok(week(1)), ok(null), ok(week(2, { ...math, day: 0 }))]) {
-    const bad = await page(event(first.state, 'next'), [[query(service, 2), value]])
+  for (const value of [ok(weekly(week(1))), ok(null), ok(weekly(week(2, { ...math, day: 0 })))]) {
+    const bad = await page(event(first.state, 'week', 'next'), [[readWeek(2), value]])
     assert.match(node(bad, 'message').label, /无法读取第 2 周课表/)
-    assert.equal(node(bad, 'course_0'), undefined)
+    assert.equal(node(bad, 'grid'), undefined)
     assert.deepEqual(await show(week(1, math), 'first', bad.state), first)
     const fixed = await show(week(2, { ...math, day: 7, first: 16, last: 16, teacher: '', room: '' }), 'retry', bad.state)
-    assert.equal(node(fixed, 'course_0').hint, '周日 · 第 16 节')
-    assert.equal(node(fixed, 'course_0').detail, '地点待定 · 教师待定')
+    const detail = await page(event(fixed.state, 'grid', '15,6'), [
+      [readWeek(2), ok(weekly(week(2, { ...math, day: 7, first: 16, last: 16, teacher: '', room: '' })))],
+    ])
+    assert.match(node(detail, 'lesson').hint, /周日 · 第 16 节/)
+    assert.equal(node(detail, 'lesson').detail, '地点待定 · 教师待定')
   }
   const many = week(1, ...Array.from({ length: 20 }, (_, i) => ({ ...math, id: 'm' + i, name: '课程' + i })))
   const frame = await show(many)
-  assert.equal(node(frame, 'course_19').label, '课程19')
+  assert.equal(node(frame, 'grid').cells[0].label, '20 门课')
+  const choices = await page(event(frame.state, 'grid', '0,0'), [[readWeek(1), ok(weekly(many))]])
+  assert.equal(node(choices, 'pick_19').label, '课程19')
   assert.deepEqual(node(frame, 'totals').values, ['第 1 周', '20', '20'])
   assert.match(await combine(run, sources([many])), /共 20 次课/)
 })
@@ -239,7 +268,7 @@ test('跨仓联调模拟教务、本地课程、课表服务和预览页的编�
     }, ok({ xq: '模拟春季学期', kxrq: '2027-02-22', zcs: 18, zc: number, kb: rows[number - 1] })]])
     const data = await combine(call(service, number), sources([school, await local(call(source, number))]))
     frame = await show(data, frame ? 'next' : '', frame?.state)
-    const names = data.courses.map((_, i) => node(frame, 'course_' + i).label)
+    const names = node(frame, 'grid').cells.map(item => item.label)
     assert.deepEqual(names, number === 1 ? ['高等数学', '大学英语', '程序设计'] : ['程序设计', '大学物理'])
   }
 })

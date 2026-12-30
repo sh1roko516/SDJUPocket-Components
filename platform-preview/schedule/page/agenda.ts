@@ -5,6 +5,7 @@ import { button, check, current, frame, section, shorten, type CalendarData, typ
 
 const days = Array.from('一二三四五六日', day => '周' + day)
 export const dayMs = 86_400_000
+export const campusOffset = 8 * 3_600_000
 const midnight = (date: string) => Date.parse(date + 'T00:00:00Z')
 const monday = (start: string, week: number) => midnight(start) + (week - 1) * 7 * dayMs
 
@@ -35,7 +36,7 @@ export function weekState({ data: { week, weeks, start, term, terms }, version }
 
 // Represent Beijing civil dates on the same UTC-midnight axis as term.start.
 export function campusDay(now = Date.now()) {
-  return Math.floor((now + 8 * 3_600_000) / dayMs) * dayMs
+  return Math.floor((now + campusOffset) / dayMs) * dayMs
 }
 
 export function currentWeek(start: string, weeks: number): number {

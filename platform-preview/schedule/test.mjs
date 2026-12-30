@@ -90,7 +90,7 @@ test('三个包分别声明课程来源、可多选的课表服务和只选一�
   for (const [entry, id, name, requires, provides, mode] of [
     [local, 'schedule.local', '本地课程', [], [source]],
     [combine, 'schedule.service', '课表服务', [source], [service, workspace, 'local.backup@1'], 'multiple'],
-    [page, 'page.schedule', '课表', [workspace], ['local.overview@1'], 'single'],
+    [page, 'page.schedule', '课表', [workspace], ['local.overview@1', 'local.reminders@1'], 'single'],
   ]) {
     const spec = entry.manifest
     assert.equal(spec.id, id)

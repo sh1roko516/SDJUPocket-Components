@@ -267,10 +267,13 @@ test('35 门满课表仍显示完整网格及上次教务采集时间，冲突�
   assert.deepEqual(await act(second, 'previous_conflicts', '', [get, all]), first)
 })
 
-async function overview(instant, trace, refresh = false) {
+const overview = (instant, trace, refresh = false) => subscription(instant, trace, 'local.overview@1', refresh)
+const reminders = (instant, trace) => subscription(instant, trace, 'local.reminders@1')
+
+async function subscription(instant, trace, capability, refresh) {
   const { invoke } = await import(`data:text/javascript;base64,${script}#${++invocation}`)
   const input = {
-    kind: 'subscription', capability: 'local.overview@1', settings: {},
+    kind: 'subscription', capability, settings: {},
     payload: JSON.stringify({ now: Date.parse(instant), refresh }),
   }
   const result = await invoke(input, text => {
@@ -328,11 +331,13 @@ test('概览展示课表服务返回的有效课程，标识冲突与更多课�
 test('开学前预览首周首个有课日，结束后不再回显，读取错误不误报空课', async () => {
   const only = { ...week, data: { ...data, courses: [{ ...lesson, day: 3 }] } }
   const opening = await overview('2027-02-21T15:59:59Z', [[get, week]])
-  assert.equal(opening.subtitle, '2/22 周一 · 开学日预览 · 共 1 门课')
+  assert.equal(opening.title, '开学预览')
+  assert.equal(opening.subtitle, '2/22 周一 · 共 1 门课')
   const before = await overview('2027-02-21T15:59:59Z', [[get, only]])
   assert.match(before.subtitle, /2\/22 周一 开学 · 预览 2\/24 周三/)
   assert.equal(before.rows[0].label, '08:10')
   const ended = await overview('2027-06-27T16:00:00Z', [[get, only]])
+  assert.equal(ended.title, '学期课程')
   assert.match(ended.subtitle, /春季学期已结束/)
   assert.deepEqual(ended.rows, [])
   const error = { op: 'error', message: '无法读取课程，请检查已选择的课程来源和授权。' }
@@ -372,4 +377,72 @@ test('概览按实际起始时间排序，同节次首尾相接不冲突，不�
     ['午课', '12:00', 'A201'],
     ['相邻', '13:00', 'A201'],
   ])
+})
+
+test('提醒只取上海日期的未来 24 小时，不使用开学预览，不含已开课的课次', async () => {
+  const opening = '2027-02-22T08:10:00+08:00'
+  const list = instant => reminders(instant, [[get, week]])
+  assert.deepEqual(await list('2027-02-20T23:00:00+08:00'), { events: [] })
+  assert.deepEqual(await list('2027-02-21T08:09:59+08:00'), { events: [] })
+  const first = await list('2027-02-21T08:10:00+08:00')
+  assert.equal(first.events.length, 1)
+  assert.equal(first.events[0].at, Date.parse(opening))
+  assert.deepEqual(await list('2027-02-22T00:00:00+08:00'), first)
+  assert.deepEqual(await list(opening), { events: [] })
+  assert.deepEqual(await list('2027-06-28T00:00:00+08:00'), { events: [] })
+})
+
+test('周日读取已选学期次周，保留当天剩余课程，最后一天不越界', async () => {
+  const terms = [data.term, '秋季']
+  const first = { ...week, data: { ...data, terms } }
+  const sunday = { ...lesson, name: '自习', startTime: '20:30', endTime: '21:00', day: 7 }
+  const read = (week, courses) => [
+    { week, term: data.term }, { ...first, data: { ...first.data, week, courses } },
+  ]
+  const now = '2027-03-07T20:20:00+08:00'
+  const trace = [[get, first], read(2, [sunday]), read(3, [lesson])]
+  const result = await reminders(now, trace)
+  assert.deepEqual(result.events.map(e => [e.title, e.at]), [
+    ['自习', Date.parse('2027-03-07T20:30:00+08:00')],
+    [lesson.name, Date.parse('2027-03-08T08:10:00+08:00')],
+  ])
+  const last = await reminders('2027-06-27T20:00:00+08:00', [[get, first], read(18, [sunday])])
+  assert.equal(last.events.length, 1)
+  assert.notEqual(last.events[0].id, result.events[0].id)
+  const next = read(3, [lesson])
+  next[1].data.start = '2027-03-01'
+  await assert.rejects(reminders(now, [[get, first], read(2, [sunday]), next]), TypeError)
+  const error = { op: 'error', message: '请先授权' }
+  await assert.rejects(reminders(now, [[get, error]]), TypeError)
+  await assert.rejects(reminders(now, [[get, first], read(2, [sunday]), [next[0], error]]), TypeError)
+})
+
+test('按实际时段去重、排序和提示冲突，跳过未知节次，无关次序与来源行号不影响提醒', async () => {
+  const read = courses => reminders('2027-02-22T06:00:00+08:00', [[get, { ...week, data: { ...data, courses } }]])
+  const courses = [
+    { ...lesson, id: '重复' }, { ...lesson, id: '尾课', first: 16, last: 16 },
+    { ...lesson, id: '3', name: '研讨', startTime: '08:10', endTime: '08:40' },
+    { ...lesson, id: '4', name: '阅读', startTime: '07:20', endTime: '08:10', room: '' }, lesson,
+  ]
+  const duplicate = await read([lesson, { ...lesson, id: '重复' }])
+  assert.deepEqual(duplicate.events.map(e => e.detail), ['08:10 · A201'])
+  const { events } = await read(courses)
+  assert.deepEqual(events.map(e => [e.title, e.detail]), [
+    ['阅读', '07:20'], ['研讨', '08:10 · A201 · 时间冲突'], [lesson.name, '08:10 · A201 · 时间冲突'],
+  ])
+  assert.equal(new Set(events.map(e => e.id)).size, 3)
+  const reordered = courses.reverse().map((c, i) => ({ ...c, id: String(i) }))
+  assert.deepEqual((await read(reordered)).events, events)
+})
+
+test('额外课次与长文本同时出现时只发送最早十项且不超出四千字节预算', async () => {
+  const courses = Array.from({ length: 11 }, (_, i) => ({
+    ...lesson, id: String(i), name: '课'.repeat(74) + i, room: '楼'.repeat(48),
+    startTime: '08:' + String(20 - i), endTime: '09:30',
+  }))
+  const { events } = await reminders('2027-02-22T08:09:00+08:00', [[get, { ...week, data: { ...data, courses } }]])
+  assert.equal(events.length, 10)
+  assert.match(events[0].detail, /^08:10 .* · 时间冲突$/)
+  assert.match(events[9].detail, /^08:19 /)
+  assert.equal(events[0].title.length, 64)
 })

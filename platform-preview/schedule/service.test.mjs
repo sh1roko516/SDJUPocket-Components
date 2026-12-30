@@ -374,3 +374,28 @@ test('复核仅使用上游本地快照，未命中保留已有周，拒绝访�
     assert.deepEqual(manual.data.courses, [])
   }
 })
+
+test('课表提醒使用服务处理后的规则，隐藏、编辑、停用、自定义和撤权即时生效', async () => {
+  const app = host()
+  const page = readFileSync(new URL('../../dist/schedule/page.schedule/main.js', import.meta.url))
+  const { invoke } = await import('data:text/javascript;base64,' + page.toString('base64'))
+  const input = { kind: 'subscription', capability: 'local.reminders@1', settings: {},
+    payload: JSON.stringify({ now: Date.parse('2027-02-22T06:00:00+08:00') }) }
+  const read = async () => {
+    const week = await app.ask(view())
+    const result = await invoke(input, text => {
+      assert.deepEqual(JSON.parse(text), { op: 'call', capability: workspace, payload: JSON.stringify(view()) })
+      return JSON.stringify({ ok: true, value: JSON.stringify(week) })
+    })
+    return JSON.parse(result).events.map(event => event.title)
+  }
+  await app.save(edit)
+  await app.save(add([1], { ...art, day: 1 }))
+  assert.deepEqual(await read(), ['微积分', '美术'])
+  await app.save(hide, 'button')
+  assert.deepEqual(await read(), ['美术'])
+  const { rules } = await app.ask({ op: 'rules', week: 1 })
+  await app.change('toggle', rules.find(r => r.kind === 'add').id)
+  assert.deepEqual(await read(), [])
+  await assert.rejects(invoke(input, () => JSON.stringify({ ok: false, error: 'revoked' })), { code: 'revoked' })
+})

@@ -1,0 +1,19 @@
+{
+  "format": 6,
+  "kind": "extension",
+  "id": "adapter.chaoxing",
+  "name": "学习通适配器",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "execution": "page@1",
+  "dependencies": {},
+  "permissions": ["chaoxing.study.read"],
+  "requests": [],
+  "settings": [],
+  "inputs": [],
+  "samples": [
+    { "capability": "study.records.read@1", "preview": "读取学习通最近一次同步的课程、待交作业和考试记录" }
+  ],
+  "requires": [],
+  "provides": ["study.records.read@1"]
+}

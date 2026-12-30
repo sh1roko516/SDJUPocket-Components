@@ -4,15 +4,20 @@
 
 ## 安装和升级
 
-从应用「更多 → 个性化 → 扩展管理 → 官方组件」进入。首次使用点击「在线获取目录」，已有索引时进入目录点击「检查更新」。下载预览后，确认安装并按需授权。支持内置版的应用也可以离线选择「随应用提供」安装 0.1.1。已安装更高版本时可恢复到内置版，重置授权并保留新版目录及历史撤回。
+从应用「更多 → 个性化 → 扩展管理 → 官方组件」进入。首次使用点击「在线获取目录」，已有索引时进入目录点击「检查更新」。选择想用的组件，预览后确认安装并按需授权。两个组件可以单独安装和停用。
 
-本分支的 `catalog-3` 是待发布快照。合入源码不会自动发布。正式发行后也可从 [Releases](https://github.com/sh1roko516/SDJUPocket-Components/releases) 下载同一版本的 `index.json` 和所需的 `.sdplugin`，通过官方组件入口离线导入。不要混用不同发行版的索引和包。
+本分支的 `catalog-4` 是待发布快照。合入源码不会自动发布。正式发行后也可从 [Releases](https://github.com/sh1roko516/SDJUPocket-Components/releases) 下载同一发行版的 `index.json` 和所需的 `.sdplugin`，通过官方组件入口离线导入。不要混用不同发行版的索引和包。
 
 | 组件 | 版本 | 功能 | 读取范围 |
 | --- | --- | --- | --- |
 | [课业速览](components/study-day) | 0.1.2 | 将下一节课与待交作业放在同一卡片。可调整顺序、隐藏标题、只显示优先项或添加备忘 | 本机已授权的课程及作业摘要。组件不能联网 |
+| [一周课程](components/week-view) | 0.1.0 | 在概览卡片和独立页面按周一至周日查看本周课程，可选课前便签 | 本机缓存的本周课程名称、时间和地点。组件不能联网 |
 
-「只显示优先项」默认关闭。开启后，例如选中「待交作业」时，当前卡片只请求作业摘要。独立页面和概览卡片可分别设置。
+**一周课程**需要支持 API 6 的宿主，只申请 `schedule.week.read`，与「下一节课」分开授权。已缓存且当天无课时显示「无课」，缺少数据时提示暂无缓存。每天最多显示 16 节，超过时标出省略数量。可在概览和独立页面分别打开「显示课前便签」，填写要带的材料。便签默认关闭，只在界面中显示，不发送通知。
+
+在支持切换课表视图的应用中，启用并授权后，进入「更多 → 个性化 → 工作区 → 底栏 → 课表 → 默认视图」，选择「一周课程」。从底栏打开时沿用独立页面的设置，概览卡片单独配置。跳转到指定日期时，应用仍会打开内置课表。
+
+**课业速览**沿用 API 5。「只显示优先项」默认关闭。开启后，例如选中「待交作业」时，当前卡片只请求作业摘要。支持内置版的宿主可以在「随应用提供」离线安装或恢复课业速览 0.1.1。恢复会重置授权，并保留新版目录与历史撤回记录。
 
 ## 在本地构建
 
@@ -20,17 +25,18 @@
 
 ```sh
 git clone https://github.com/sh1roko516/SDJUPocket-SDK.git ../SDJUPocket-SDK
-git -C ../SDJUPocket-SDK switch --detach 08db5f3ec6431eb9b50725dce1278c4a28f3129b
+git -C ../SDJUPocket-SDK switch --detach 5b75fce4e081846caa5dc312786acba32611e62f
 python -B tools/release.py build
 python -B -m unittest discover -s tools -v
 ```
 
-构建只读取本地文件。工具会按 [catalog.properties](catalog.properties) 检查每个组件的标识、名称、版本、API、发布者、权限和 SHA-256，并在 `dist/catalog-3/` 生成 `study-day-0.1.2.sdplugin`。SDK 路径可以通过环境变量 `SDJU_COMPONENT_SDK` 指定。
+构建只读取本地文件。工具按 [catalog.properties](catalog.properties) 检查每个组件的标识、名称、版本、API、来源、权限和 SHA-256。成功后，`dist/catalog-4/` 包含 `study-day-0.1.2.sdplugin` 和 `week-view-0.1.0.sdplugin`。SDK 路径可以通过环境变量 `SDJU_COMPONENT_SDK` 指定。测试使用临时签名身份和合成课表，无需正式密钥或学校账号。
 
 独立预览与复现旧版可使用以下命令。
 
 ```sh
 python ../SDJUPocket-SDK/sdk/sdplugin dev components/study-day --fixture assignments-next --out-dir dist
+python ../SDJUPocket-SDK/sdk/sdplugin dev components/week-view --replay week-current,week-empty,week-partial,week-overflow,offline,source-unavailable,revoked --out-dir dist
 python ../SDJUPocket-SDK/sdk/sdplugin build compat/study-day-0.1.1 --out-dir dist
 ```
 
@@ -40,28 +46,32 @@ python ../SDJUPocket-SDK/sdk/sdplugin build compat/study-day-0.1.1 --out-dir dis
 
 1. 修改 `components/<名称>/`，每次内容变更都要提升组件版本。运行 `sdplugin build` 核对新包摘要。将版本化文件名、摘要、权限、时间戳和变更说明写入 `catalog.properties`。总序号 `sequence` 严格递增，不得重用旧标签。目录续签时也必须提高序号，未变更的组件保持原版本和摘要。更新时保留原渠道、作者和安全撤回记录。
 2. 通过代码审阅并合入 `main`。工作流仅在主分支构建，保留三天的测试制品。核对最新主分支和固定的 SDK 提交，运行上面的构建与测试。不要把生成的制品、私钥或密码提交到 Git。
-3. 经批准发行后，在本机离线签署目录。下面的命令以 `catalog-3` 为例。将最后一个参数换成仓库外独立目录密钥的路径，在交互终端输入密码。不要复用应用或 CI 签名材料。签名工具要求目标文件尚不存在。
+3. 经批准发行后，在本机离线签署目录。下面的命令以 `catalog-4` 为例。将最后一个参数换成仓库外独立目录密钥的路径，在交互终端输入密码。不要复用应用或 CI 签名材料。签名工具要求目标文件尚不存在。
 
 ```sh
-java ../SDJUPocket-SDK/sdk/catalog/SignCatalog.java catalog.properties dist/catalog-3 dist/index.json /path/to/publisher.catalog.p12
-python -B tools/release.py verify --index dist/index.json
+java ../SDJUPocket-SDK/sdk/catalog/SignCatalog.java catalog.properties dist/catalog-4 dist/signed-4.json /path/to/publisher.catalog.p12
+python -B tools/release.py verify --index dist/signed-4.json
 ```
 
-首次发行 `catalog-3` 时使用[预览目录 2](compat/catalog-2.json)作为历史基线。它来自 `preview-v1` 的 `70f6d70`，必须通过应用预置身份及整包摘要检查。后续版本需要下载上一个正式 Release 的公开签名索引，并在本地验签命令中使用 `--previous` 指定。下面以从目录 3 更新到 4 为例。
+首次发行 `catalog-4` 时固定使用[预览目录 2](compat/catalog-2.json)作为历史基线。它来自 `preview-v1` 的 `70f6d70`，必须通过应用预置身份和索引摘要检查。序号 3 已用于未发行的本地签名演练，不再使用。首个正式发行版上线后，用 `--previous` 指定最新正式 Release 的公开签名索引。下面以从目录 4 更新到 5 为例，在构建与验签之间按上一步签署新目录。
 
 ```sh
-gh release download catalog-3 --pattern index.json --output dist/catalog-3.json
-python -B tools/release.py verify --index dist/index.json --previous dist/catalog-3.json
+gh release download catalog-4 --pattern index.json --output dist/catalog-4.json
+python -B tools/release.py build --previous dist/catalog-4.json
+java ../SDJUPocket-SDK/sdk/catalog/SignCatalog.java catalog.properties dist/catalog-5 dist/signed-5.json /path/to/publisher.catalog.p12
+python -B tools/release.py verify --index dist/signed-5.json --previous dist/catalog-4.json
 ```
 
 即使上次目录已过期，历史限制仍然有效。验证工具会拒绝改名换源、漏掉旧渠道、降低安全版本下限、遗漏撤回、篡改同版本内容、回退签发时间或降低组件版本。普通下架请显式标注 `delisted`，安全撤回使用 `revoked`，并保留已撤回版本或提高安全下限。
 
-4. 验证通过后，`dist/catalog-3/` 同时包含签名索引和全部组件包。要对外发行，在本仓库使用已登录且有工作流权限的 GitHub CLI 执行下列命令。只提交公开的签名索引，工作流不接收私钥。
+4. 验证通过后，`dist/catalog-<序号>/` 同时包含签名索引和全部组件包。工具会先在临时目录重建。若目标目录已含签名索引，会重新验签并检查有效期，遇到冲突包、额外文件或不同索引时停止，保留原文件。要对外发行，在本仓库使用已登录且有工作流权限的 GitHub CLI 执行下列命令，以目录 4 为例。只提交公开的签名索引，工作流不接收私钥。
 
 ```sh
-gh workflow run components.yml --ref main -F signed_index=@dist/index.json
+gh workflow run components.yml --ref main -F signed_index=@dist/catalog-4/index.json
 ```
 
-工作流从 `main` 重建组件，目录 4 起按同仓最新 Release 的标签下载并验签历史索引，对照审核过的元数据，验证发布身份、索引及每个安装包的签名、有效期和内容。独立发布任务仅接受本次通过检查的快照，核对主分支未移动，拒绝复用或倒退目录标签，再创建名为 `catalog-<序号>` 的 Release。仓库需要允许工作流创建标签和 Release，无需添加签名 Secrets。现有目录最长有效 31 天，请在过期前按上述流程续签。更换发布身份需要单独升级验签策略。
+工作流从 `main` 重建组件，按同仓正式 Release 的最高目录序号下载历史索引。只改文档或测试时，`build` 可用同序号的索引复现已发行的包。即使该索引已过期，工具也会核对签名、全部元数据及每个包，只输出安装包。任何发行内容变化都需要新序号。
+
+手动发行使用 `verify`，要求序号严格递增，并核对发布身份、索引有效期和每个安装包的签名与内容。独立发布任务仅接受本次通过检查的快照，核对主分支未移动，拒绝复用或倒退目录标签，再创建名为 `catalog-<序号>` 的 Release。仓库需要允许工作流创建标签和 Release，无需添加签名 Secrets。现有目录最长有效 31 天，请在过期前按上述流程续签。更换发布身份需要单独升级验签策略。
 
 [更新记录](CHANGELOG.md) · [MIT 许可证](LICENSE)

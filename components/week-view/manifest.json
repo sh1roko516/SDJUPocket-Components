@@ -1,0 +1,28 @@
+{
+  "id": "pocket.components.weekview",
+  "name": "一周课程",
+  "source": "pocket.components",
+  "version": "0.1.0",
+  "kind": "declarative",
+  "api": {"min": 6, "max": 6},
+  "requires": {"schedule.week": ">=1.0.0 <2.0.0"},
+  "permissions": ["schedule.week.read"],
+  "network": [],
+  "cards": [
+    {
+      "id": "week",
+      "title": "一周课程",
+      "view": "views/week.json",
+      "settings": {
+        "version": 1,
+        "fields": [
+          {"type": "toggle", "id": "memo", "label": "显示课前便签", "default": "off"},
+          {"type": "text", "id": "note", "label": "便签内容", "default": "实验课记得带记录本和预习报告。"}
+        ]
+      }
+    }
+  ],
+  "pages": [
+    {"id": "timetable", "title": "一周课程", "cards": ["week"]}
+  ]
+}

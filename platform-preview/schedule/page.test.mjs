@@ -244,3 +244,25 @@ test('上课时间优先使用来源提供的非标准时间，跨节标题和�
   const conflict = await act(page, 'grid', '0,0', [get, both])
   assert.match(field(conflict, 'pick_1').hint, /08:35-11:55/)
 })
+
+test('35 门满课表仍显示完整网格及上次教务采集时间，冲突课程可翻页并原路返回', async () => {
+  const courses = Array.from({ length: 35 }, (_, i) => ({
+    ...lesson, day: i % 7 + 1, first: Math.floor(i / 7) + 1, last: Math.floor(i / 7) + 1,
+    id: 'c' + i, name: '工程数学'.repeat(12) + i,
+  }))
+  const updatedAt = new Date(2026, 11, 28, 10, 5).getTime()
+  const full = { ...week, data: { ...data, updatedAt, courses } }
+  const rendered = await act(null, '', '', [get, full])
+  assert.equal(field(rendered, 'notice').label, '本地缓存 · 更新于 12-28 10:05')
+  assert.equal(field(rendered, 'grid').cells.length, 35)
+  const all = { ...week, data: { ...data, courses: courses.map(c => ({ ...c, day: 1, first: 1, last: 1 })) } }
+  const conflict = await act(null, '', '', [get, all])
+  const first = await act(conflict, 'grid', '0,0', [get, all])
+  assert.ok(field(first, 'pick_19'))
+  assert.equal(field(first, 'pick_20'), undefined)
+  const second = await act(first, 'next_conflicts', '', [get, all])
+  const detail = await act(second, 'pick_34', '', [get, all])
+  assert.equal(field(detail, 'lesson').label, field(second, 'pick_34').label)
+  assert.deepEqual(await act(detail, '@back', '', [get, all]), second)
+  assert.deepEqual(await act(second, 'previous_conflicts', '', [get, all]), first)
+})

@@ -1,5 +1,5 @@
-import type { Context } from '@sdjupocket/sdk'
-import { scheduleService, type ScheduleCourse, type ScheduleReply } from '@sdjupocket/sdk/schedule'
+import type { BackupContext, Context } from '@sdjupocket/sdk'
+import { MAX_SCHEDULE_REPLY_BYTES, MAX_WEEKLY_COURSES, scheduleService, type ScheduleCourse, type ScheduleReply } from '@sdjupocket/sdk/schedule'
 import { checkRules, type ScheduleRule } from '@sdjupocket/sdk/schedule/workspace'
 
 export class ScheduleError extends Error {}
@@ -14,7 +14,7 @@ function width(char: string): number {
   return point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4
 }
 
-export function fits(value: unknown, bytes = 4096) {
+export function fits(value: unknown, bytes = MAX_SCHEDULE_REPLY_BYTES) {
   for (const char of JSON.stringify(value)) {
     bytes -= width(char)
     if (bytes < 0) return false
@@ -41,7 +41,7 @@ function chunks(value: unknown): string[] {
   return parts
 }
 
-async function load(ctx: Context, key: string, limit: number) {
+async function load(ctx: BackupContext, key: string, limit: number) {
   const first = await ctx.storage.get(key + 0)
   if (first === null) return null
   const count = Number(first[0])
@@ -57,7 +57,7 @@ async function load(ctx: Context, key: string, limit: number) {
   return value
 }
 
-async function store(ctx: Context, key: string, parts: string[]) {
+async function store(ctx: BackupContext, key: string, parts: string[]) {
   for (const [i, part] of parts.entries()) await ctx.storage.set(key + i, part)
 }
 
@@ -66,7 +66,7 @@ export interface RuleBook {
   terms: Record<string, ScheduleRule[]>
 }
 
-export async function loadRules(ctx: Context): Promise<RuleBook> {
+export async function loadRules(ctx: BackupContext): Promise<RuleBook> {
   try {
     const data = await load(ctx, 'rules', RULE_KEYS)
     if (data === null) return { revision: 0, terms: {} }
@@ -83,7 +83,7 @@ export async function loadRules(ctx: Context): Promise<RuleBook> {
   }
 }
 
-export async function saveRules(ctx: Context, book: RuleBook) {
+export async function saveRules(ctx: BackupContext, book: RuleBook) {
   const parts = chunks(book)
   if (parts.length > RULE_KEYS) throw new ScheduleError('规则存储已满，请删除不再使用的规则。')
   await store(ctx, 'rules', parts)
@@ -110,23 +110,27 @@ function pack(archive: Archive) {
     }
     return indices.get(key)
   })])
-  return { source: archive.source, version: archive.version, catalog: archive.catalog, term, start, weeks, terms, counts, pool, rows }
+  const updates = archive.rows.map(row => row.updatedAt ?? null)
+  return { source: archive.source, version: archive.version, catalog: archive.catalog, term, start, weeks, terms, counts, pool, rows,
+    ...(updates.some(stamp => stamp !== null) && { updates }) }
 }
 
 export async function loadCache(ctx: Context, source: string): Promise<Archive | undefined> {
   try {
     const data = await load(ctx, 'cache', CACHE_KEYS)
     if (data?.source !== source) return
-    const { term, start, weeks, terms, counts, version, pool, rows } = data
+    const { term, start, weeks, terms, counts, version, pool, rows, updates } = data
     if (typeof version !== 'string' || !/^[a-z0-9-]{1,32}$/.test(version) ||
         !Array.isArray(pool) || !Array.isArray(rows) || rows.length < 1 || rows.length > 30) return
+    if (updates !== undefined && (!Array.isArray(updates) || updates.length !== rows.length)) return
     const raw: ScheduleReply[] = []
     for (const row of rows) {
-      if (!Array.isArray(row) || row.length < 1 || row.length > 21) return
+      if (!Array.isArray(row) || row.length < 1 || row.length > 1 + MAX_WEEKLY_COURSES) return
       const [week, ...indices] = row
       if (raw.some(item => item.week === week)) return
       const courses = indices.map(i => Number.isInteger(i) ? pool[i] : null)
-      raw.push(scheduleService.reply({ term, start, weeks, week, courses,
+      const updatedAt = updates?.[raw.length]
+      raw.push(scheduleService.reply({ term, start, weeks, week, courses, ...(updatedAt != null && { updatedAt }),
         ...(terms && { terms }), ...(counts && { counts }) }))
     }
     const { catalog } = data
@@ -151,6 +155,12 @@ export async function cacheWeek(ctx: Context, source: string, previous: Archive 
   let parts = chunks(pack(archive))
   while (parts.length > CACHE_KEYS && archive.rows.length > 1) {
     archive.rows.pop()
+    parts = chunks(pack(archive))
+  }
+  if (parts.length > CACHE_KEYS && archive.catalog) {
+    // Several merged sources may have a much larger combined catalog than a single
+    // weekly response. Retain the week itself and fall back to known lesson names.
+    archive.catalog = undefined
     parts = chunks(pack(archive))
   }
   if (parts.length > CACHE_KEYS) throw new ScheduleError('本周课表超出可用缓存空间。')

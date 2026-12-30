@@ -1,10 +1,11 @@
 import { definePlugin, serve, ServiceError, type Context } from '@sdjupocket/sdk'
 import {
-  scheduleService, scheduleSource, type ScheduleCourse, type ScheduleReply, type ScheduleRequest,
+  MAX_WEEKLY_COURSES, scheduleService, scheduleSource, type ScheduleCourse, type ScheduleReply, type ScheduleRequest,
 } from '@sdjupocket/sdk/schedule'
 import { chronological, summary, trial, unusualTime } from '../shared'
 import { scheduleWorkspace, type WorkspaceReply, type WorkspaceRequest } from '@sdjupocket/sdk/schedule/workspace'
 import { applyRules, editRules } from './rules'
+import { backupRules } from './backup'
 import { type Archive, cacheWeek, fits, loadCache, loadRules, saveRules, ScheduleError } from './storage'
 
 function combine(replies: ScheduleReply[]): ScheduleReply {
@@ -41,10 +42,13 @@ function combine(replies: ScheduleReply[]): ScheduleReply {
   // A single source's counts are not the totals of a union. Offer only terms every
   // participating source can serve and count each merged week once it is available.
   const catalog = [...new Set(replies.flatMap(item => item.catalog ?? []))]
+  // Avoid presenting a newer timestamp as the freshness of the whole merged week.
+  const dates = replies.map(item => item.updatedAt ?? 0)
+  const updatedAt = Math.min(...dates)
   const terms = term.terms?.filter(name => replies.every(item => item.terms?.includes(name)))
   return {
     term: term.term, start: term.start, weeks: term.weeks, week: term.week, courses: courses.sort(chronological),
-    ...(terms?.length && { terms }), ...(catalog.length && { catalog }),
+    ...(terms?.length && { terms }), ...(catalog.length && { catalog }), ...(updatedAt && { updatedAt }),
   }
 }
 
@@ -113,9 +117,9 @@ async function workspace(ctx: Context, query: WorkspaceRequest, activation: Acti
     // Never block incremental recovery by disabling or removing those rules.
     for (const item of archive.rows) {
       const result = applyRules(item, updated.terms[start] ?? [])
-      if (result.data.courses.length > 20 || !fits({ op: 'week', version, cache: false, ...result })) {
+      if (result.data.courses.length > MAX_WEEKLY_COURSES || !fits({ op: 'week', version, cache: false, ...result })) {
         const before = applyRules(item, rules)
-        if (before.data.courses.length > 20 || !fits({ op: 'week', version, cache: false, ...before })) {
+        if (before.data.courses.length > MAX_WEEKLY_COURSES || !fits({ op: 'week', version, cache: false, ...before })) {
           if (query.op === 'delete' || (query.op === 'toggle' && rules.some(r => r.id === query.id && r.enabled))) continue
         }
         throw new ScheduleError('修改后第 ' + item.week + ' 周将超出课表容量，请减少课次或缩短课程信息。')
@@ -141,11 +145,11 @@ async function workspace(ctx: Context, query: WorkspaceRequest, activation: Acti
       if (effective.some(rule => rule.kind === 'hideAll' || rule.kind === 'hide')) return
       const days = [...raw]
       for (const rule of effective) if (rule.kind === 'add' && rule.course) days[rule.course.day - 1]++
-      if (days.reduce((sum, day) => sum + day, 0) <= 20) counts[index] = days
+      if (days.reduce((sum, day) => sum + day, 0) <= MAX_WEEKLY_COURSES) counts[index] = days
     })
     for (const item of archive.rows) {
       const { courses } = applyRules(item, rules).data
-      if (courses.length > 20) continue
+      if (courses.length > MAX_WEEKLY_COURSES) continue
       const days = Array<number>(7).fill(0)
       for (const course of courses) days[course.day - 1]++
       counts[item.week - 1] = days
@@ -153,7 +157,7 @@ async function workspace(ctx: Context, query: WorkspaceRequest, activation: Acti
     return { op: 'calendar', term, start, weeks, counts, ...(terms && { terms }) }
   }
   const result = applyRules(row, rules)
-  if (result.data.courses.length > 20) throw new ScheduleError('本周超过 20 次课，请减少课程来源或调整规则。')
+  if (result.data.courses.length > MAX_WEEKLY_COURSES) throw new ScheduleError('本周超过 35 次课，请减少课程来源或调整规则。')
   return { op: 'week', version, cache, ...result }
 }
 
@@ -161,7 +165,7 @@ async function weekly(ctx: Context, query: ScheduleRequest): Promise<ScheduleRep
   const activation = await ctx.activation()
   // Nested trial calls may query upstream providers, never read or write local storage.
   if (activation === 'trial') {
-    const { counts, terms, catalog, ...data } = await read(ctx, query)
+    const { counts, terms, catalog, updatedAt, ...data } = await read(ctx, query)
     return data
   }
   // A read-only consumer may inspect another semester without replacing the
@@ -174,11 +178,12 @@ async function weekly(ctx: Context, query: ScheduleRequest): Promise<ScheduleRep
   const result = await workspace(ctx, { op: 'week', ...query }, activation)
   if (result.op !== 'week') throw new TypeError('Invalid weekly reply')
   // Preserve the exact shape expected by the original read-only service clients.
-  const { terms: _choices, ...data } = result.data
+  const { terms: _choices, updatedAt: _stamp, ...data } = result.data
   return data
 }
 
 export const invoke = definePlugin({
+  backup: backupRules,
   trial: trial(scheduleSource),
   async run(ctx) {
     try {

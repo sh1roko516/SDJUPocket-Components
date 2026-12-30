@@ -3,7 +3,7 @@
   "kind": "extension",
   "id": "schedule.service",
   "name": "课表服务",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "entry": "main.js",
   "execution": "service@1",
   "dependencies": {},
@@ -16,8 +16,9 @@
   ],
   "samples": [
     { "capability": "schedule.service@1", "preview": "按周汇总所选来源，合并重复记录，保留时间冲突的课程" },
-    { "capability": "schedule.workspace@1", "preview": "查看周课表、日历和本地规则，允许通过页面操作编辑本地规则" }
+    { "capability": "schedule.workspace@1", "preview": "查看周课表、日历和本地规则，允许通过页面操作编辑本地规则" },
+    { "capability": "local.backup@1", "preview": "各学期自定义课程、隐藏及编辑规则" }
   ],
   "requires": ["schedule.source@1"],
-  "provides": ["schedule.service@1", "schedule.workspace@1"]
+  "provides": ["schedule.service@1", "schedule.workspace@1", "local.backup@1"]
 }

@@ -50,7 +50,26 @@ export function summary({ term, week, courses }: ScheduleReply): string {
     const { id, name, room, teacher } = course
     return [period(course), name, room, teacher, clashes.has(id) ? '时间冲突' : ''].filter(Boolean).join(' · ')
   })
-  return [heading + ` · 共 ${courses.length} 次课`, ...rows].join('\n')
+  const title = heading + ` · 共 ${courses.length} 次课`
+  const output = [title]
+  // A manual run is a text preview (4 KiB, 32 lines), even when a service
+  // consumer may request the complete week as a larger structured reply.
+  let remaining = 4096 - 120
+  for (const line of [title, ...rows]) {
+    let bytes = 1
+    for (const char of line) {
+      const point = char.codePointAt(0)!
+      bytes += point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4
+    }
+    remaining -= bytes
+    if (line === title) continue
+    if (remaining < 0 || output.length >= 31) {
+      output.push(`另有 ${rows.length - output.length + 1} 次课，请打开课表查看`)
+      break
+    }
+    output.push(line)
+  }
+  return output.join('\n')
 }
 
 // During a trial the host routes this one call to the candidate, regardless of saved selections.

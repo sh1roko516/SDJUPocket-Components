@@ -1,0 +1,19 @@
+{
+  "format": 6,
+  "kind": "extension",
+  "id": "page.chaoxing",
+  "name": "学习",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "execution": "page@1",
+  "dependencies": {},
+  "permissions": ["chaoxing.records.read"],
+  "requests": [],
+  "settings": [],
+  "inputs": [
+    { "capability": "chaoxing.records.read@1", "title": "学习记录" }
+  ],
+  "samples": [],
+  "requires": ["chaoxing.records.read@1"],
+  "provides": []
+}

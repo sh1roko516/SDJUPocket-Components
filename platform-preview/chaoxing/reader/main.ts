@@ -1,13 +1,13 @@
 import { definePage } from '@sdjupocket/sdk/page'
-import { studyRecords, type StudyCount } from '@sdjupocket/sdk/study'
+import { chaoxingRecords, type ChaoxingCount } from '@sdjupocket/sdk/chaoxing'
 
-function count(value: StudyCount) {
+function count(value: ChaoxingCount) {
   return value.status === 'ok' ? value.count : '未知'
 }
 
 export const invoke = definePage({
   async render(ctx) {
-    const result = await ctx.call(studyRecords, { section: 'summary', offset: 0 })
+    const result = await ctx.call(chaoxingRecords, { section: 'summary', offset: 0 })
     if (result.section !== 'summary') throw new TypeError('Expected summary')
     return {
       op: 'render', state: '', sections: [{

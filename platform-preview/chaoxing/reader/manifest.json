@@ -1,19 +1,19 @@
 {
   "format": 6,
   "kind": "extension",
-  "id": "demo.study-reader",
+  "id": "demo.chaoxing-reader",
   "name": "学习记录调用测试",
   "version": "1.0.0",
   "entry": "main.js",
   "execution": "page@1",
   "dependencies": {},
-  "permissions": ["study.read"],
+  "permissions": ["chaoxing.records.read"],
   "requests": [],
   "settings": [],
   "inputs": [
-    { "capability": "study.records.read@1", "title": "学习记录" }
+    { "capability": "chaoxing.records.read@1", "title": "学习记录" }
   ],
   "samples": [],
-  "requires": ["study.records.read@1"],
+  "requires": ["chaoxing.records.read@1"],
   "provides": []
 }

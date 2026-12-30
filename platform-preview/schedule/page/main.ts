@@ -2,7 +2,7 @@ import { ServiceError, type Context } from '@sdjupocket/sdk'
 import { definePage, type PageEvent, type PageFrame } from '@sdjupocket/sdk/page'
 import { chronological, period } from '../shared'
 import { scheduleWorkspace, type WorkspaceRequest } from '@sdjupocket/sdk/schedule/workspace'
-import { calendar, coordinates, currentWeek, detail, occupied, weekly } from './agenda'
+import { calendar, conflictPageSize, coordinates, currentWeek, detail, occupied, weekly } from './agenda'
 import { add, change, courseInfo, editNamed, edit, editor, hide, origin, ruleInfo, rules, submission } from './rules'
 import { NavigationError, button, check, current, frame, section, shorten, type View, type Week } from './view'
 
@@ -94,10 +94,21 @@ async function render(ctx: Context, event: PageEvent): Promise<PageFrame> {
     }
     if ((screen === 'week' && target === 'grid') || (screen === 'conflicts' && !back)) {
       const [row, col] = screen === 'conflicts' ? [view.row, view.col] : coordinates(value)
-      if (screen === 'conflicts') check(/^pick_\d+$/.test(target))
+      let offset = 0
+      let selected: number | undefined
+      if (screen === 'conflicts') {
+        offset = view.offset
+        if (target === 'previous_conflicts') offset -= conflictPageSize
+        else if (target === 'next_conflicts') offset += conflictPageSize
+        else {
+          check(/^pick_\d+$/.test(target))
+          selected = Number(target.slice(5))
+          check(selected >= offset && selected < offset + conflictPageSize)
+        }
+      }
       const reply = await load(week)
       if (reply.version !== version) return weekly(reply, '课表已变化，请重新选择。')
-      return occupied(reply, row, col, screen === 'conflicts' ? Number(target.slice(5)) : undefined) ??
+      return occupied(reply, row, col, selected, offset) ??
         add(view, col + 1, row + 1)
     }
     if (screen === 'editor' && target === 'save') {
@@ -147,7 +158,7 @@ async function render(ctx: Context, event: PageEvent): Promise<PageFrame> {
       if (screen === 'detail' && view.conflict) {
         const reply = await load(week)
         if (reply.version !== version) return weekly(reply, '课表已变化，请重新选择。')
-        return occupied(reply, view.conflict.row, view.conflict.col) ?? weekly(reply)
+        return occupied(reply, view.conflict.row, view.conflict.col, undefined, view.conflict.offset) ?? weekly(reply)
       }
       return weekly(await load(week))
     }

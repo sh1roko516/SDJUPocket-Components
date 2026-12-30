@@ -3,7 +3,7 @@
   "kind": "extension",
   "id": "schedule.local",
   "name": "本地课程",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "entry": "main.js",
   "execution": "service@1",
   "dependencies": {},

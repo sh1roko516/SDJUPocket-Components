@@ -48,7 +48,7 @@ function plugin(id, directory = new URL('../../dist/schedule/' + id + '/', impor
         messages.push(message)
         return JSON.stringify(steps[messages.length - 1]?.[1] ?? denied)
       })
-      assert.ok(Buffer.byteLength(output) <= 4096)
+      assert.ok(Buffer.byteLength(output) <= (input.kind === 'call' ? 12288 : 4096))
       if (input.kind !== 'page') return input.kind === 'call' ? JSON.parse(output) : output
       assert.equal(output, 'rendered')
       assert.ok(frame)
@@ -89,7 +89,7 @@ const node = (frame, id) => frame.sections.flatMap(section => section.nodes).fin
 test('三个包分别声明课程来源、可多选的课表服务和只选一个服务的预览页', () => {
   for (const [entry, id, name, requires, provides, mode] of [
     [local, 'schedule.local', '本地课程', [], [source]],
-    [combine, 'schedule.service', '课表服务', [source], [service, workspace], 'multiple'],
+    [combine, 'schedule.service', '课表服务', [source], [service, workspace, 'local.backup@1'], 'multiple'],
     [page, 'page.schedule', '课表', [workspace], [], 'single'],
   ]) {
     const spec = entry.manifest
@@ -168,15 +168,15 @@ test('缺失、撤权、学期不一致、周次错位、超长或超量时不�
     await assert.rejects(combine(call(service), steps), TypeError)
     assert.match(await combine(run, steps), /无法汇总课表/)
   }
-  for (const [count, length] of [[11, 1], [7, 80]]) {
+  for (const [count, length] of [[18, 1], [16, 80]]) {
     const group = id => week(1, ...Array.from({ length: count }, (_, i) => ({
-      ...math, id: id + i, name: '课'.repeat(length), room: id + i,
+      ...math, id: id + i, name: '课'.repeat(length), room: id + i, teacher: '师'.repeat(length === 80 ? 48 : 1),
     })))
     const a = group('a')
     const b = group('b')
     const merged = week(1, ...a.courses, ...b.courses)
-    assert.equal(merged.courses.length > 20, count === 11)
-    assert.equal(Buffer.byteLength(JSON.stringify(merged)) > 4096, length === 80)
+    assert.equal(merged.courses.length > 35, count === 18)
+    assert.equal(Buffer.byteLength(JSON.stringify(merged)) > 12288, length === 80)
     assert.deepEqual(await combine(call(service), sources([a])), a)
     await assert.rejects(combine(call(service), sources([a, b])), TypeError)
   }
@@ -312,4 +312,15 @@ test('跨仓联调教务适配器与课表页面，展示本周、缩短地点�
   assert.equal(node(initial, 'grid').cells[0].hint, 'B教201')
   assert.equal(node(initial, 'grid').columns[2], '今天 / 12/30')
   assert.equal(node(initial, 'grid').cells[0].label, '物理')
+})
+
+test('大量课程手动运行时仅精简文字预览，结构化结果完整可用', async () => {
+  const full = week(1, ...Array.from({ length: 35 }, (_, i) => ({
+    ...math, id: 'id' + i, name: '课'.repeat(55) + i,
+  })))
+  const preview = await combine(run, sources([full]))
+  assert.ok(preview.split('\n').length <= 32)
+  assert.match(preview, /共 35 次课/)
+  assert.match(preview, /另有 .* 次课，请打开课表查看/)
+  assert.deepEqual(await combine(call(service), sources([full])), full)
 })

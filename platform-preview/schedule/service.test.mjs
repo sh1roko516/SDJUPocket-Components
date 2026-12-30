@@ -47,7 +47,7 @@ function host() {
       state.calls.push(query.week)
       return ok(JSON.stringify(state.raw(query.week, query)))
     })
-    assert.ok(Buffer.byteLength(result) <= 4096)
+    assert.ok(Buffer.byteLength(result) <= 12288)
     state.data = pending
     return JSON.parse(result)
   }
@@ -140,7 +140,7 @@ test('旧页面、自动调用、错误操作类型均不可提交，来源变�
 
 test('后读的周超容量仍能逐步停用、删除自定义课，已知周超量在写入前拦截', async () => {
   const app = host()
-  app.raw = week => original(week, Array.from({ length: week === 1 ? 1 : 20 },
+  app.raw = week => original(week, Array.from({ length: week === 1 ? 1 : 35 },
     (_, i) => ({ ...math, id: 'm' + i, room: 'A' + i })))
   await app.save(add([1, 2]))
   await app.save(add([1, 2]))
@@ -148,7 +148,7 @@ test('后读的周超容量仍能逐步停用、删除自定义课，已知周�
   const [first, second] = (await app.ask(rules)).rules
   await app.change('toggle', first.id)
   await app.change('delete', second.id)
-  assert.equal((await app.ask(view(2))).data.courses.length, 20)
+  assert.equal((await app.ask(view(2))).data.courses.length, 35)
   const { version } = await app.ask(rules)
   const result = await app.ask({ op: 'save', week: 1, version, rule: add([2]) }, 'submit')
   assert.equal(result.op, 'error')
@@ -267,4 +267,28 @@ test('非标准起止时间参与去重、单次隐藏和单次修改，重复�
   await app.save(hide, 'button')
   assert.equal((await app.ask(view())).data.courses.length, 1)
   assert.equal((await app.ask(rules)).rules.length, 3)
+})
+
+test('35 次课按周缓存，读取其他周不改变采集时间；刷新更新数据和时间', async () => {
+  const app = host()
+  const raw = Array.from({ length: 35 }, (_, i) => ({
+    id: 'course' + i, day: i % 7 + 1, first: Math.floor(i / 7) + 1, last: Math.floor(i / 7) + 1,
+    name: '工程数学'.repeat(8) + i, teacher: '教师' + i, room: '教室' + i,
+  }))
+  let stamp = 1812345678900
+  app.raw = week => ({ ...original(week, raw), updatedAt: stamp + week })
+  const first = await app.ask(view())
+  assert.ok(Buffer.byteLength(JSON.stringify(first)) > 4096)
+  assert.equal(first.data.updatedAt, stamp + 1)
+  assert.equal(first.data.courses.length, 35)
+  assert.equal((await app.ask(view(2))).data.updatedAt, stamp + 2)
+  const again = await app.ask(view())
+  assert.equal(again.cache, true)
+  assert.equal(again.data.updatedAt, stamp + 1)
+  assert.deepEqual((await app.ask(calendar)).counts[0], Array(7).fill(5))
+  stamp += 30000
+  const refreshed = await app.ask({ ...view(), refresh: true })
+  assert.equal(refreshed.cache, false)
+  assert.equal(refreshed.data.updatedAt, stamp + 1)
+  assert.deepEqual(app.calls, [1, 2, 1])
 })

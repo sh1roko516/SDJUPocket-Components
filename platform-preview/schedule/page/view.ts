@@ -7,7 +7,7 @@ export type CalendarData = Extract<WorkspaceReply, { op: 'calendar' }>
 export type CatalogData = Extract<WorkspaceReply, { op: 'catalog' }>
 export type RulesData = Extract<WorkspaceReply, { op: 'rules' }>
 export interface Week { week: number, weeks: number, version: string, start?: string, term?: string }
-export type Conflict = { row: number, col: number }
+export type Conflict = { row: number, col: number, offset: number }
 export type Origin = 'rules' | { lessonId: string, conflict?: Conflict }
 export type Editor = Week & {
   screen: 'editor'
@@ -28,7 +28,7 @@ export type View = Week & (
   | { screen: 'rules', ruleIds: string[], offset?: number }
   | { screen: 'course' | 'hideName', name: string, offset: number }
   | { screen: 'calendar' }
-  | { screen: 'conflicts', row: number, col: number }
+  | ({ screen: 'conflicts' } & Conflict)
   | { screen: 'hide' | 'hideAll', lesson: ScheduleCourse, conflict?: Conflict }
   | Editor | RuleInfo | Detail
 )

@@ -69,9 +69,18 @@ function cells({ data, custom }: WeekData): GridCell[] {
   }))
 }
 
+function freshness({ data, cache }: WeekData) {
+  if (data.updatedAt === undefined) return cache ? '正在显示本地缓存' : ''
+  const updated = new Date(data.updatedAt)
+  const two = (n: number) => String(n).padStart(2, '0')
+  const date = two(updated.getMonth() + 1) + '-' + two(updated.getDate())
+  const time = two(updated.getHours()) + ':' + two(updated.getMinutes())
+  return (cache ? '本地缓存 · ' : '') + '更新于 ' + date + ' ' + time
+}
+
 export function weekly(reply: WeekData, notice = ''): PageFrame {
   const { term, start, week, weeks, courses } = reply.data
-  const feedback = notice || (reply.cache ? '正在显示本地缓存' : '')
+  const feedback = notice || freshness(reply)
   const first = monday(start, week)
   const currentDay = (today() - first) / dayMs
   const rows = Array.from({ length: Math.max(times.length, ...courses.map(c => c.last)) }, (_, i) => times[i] ?? '')
@@ -93,23 +102,30 @@ export function weekly(reply: WeekData, notice = ''): PageFrame {
   }
 }
 
-export function occupied(reply: WeekData, row: number, col: number, selected?: number): PageFrame | undefined {
+export const conflictPageSize = 20
+
+export function occupied(reply: WeekData, row: number, col: number, selected?: number, offset = 0): PageFrame | undefined {
   const list = groups(reply.data, col).find(block => block.first <= row + 1 && block.last >= row + 1)?.courses ?? []
   const state = weekState(reply)
   if (selected === undefined && list.length > 1) {
-    return frame({ ...state, screen: 'conflicts', row, col },
+    check(Number.isInteger(offset) && offset >= 0 && offset < list.length && offset % conflictPageSize === 0)
+    const end = offset + conflictPageSize
+    return frame({ ...state, screen: 'conflicts', row, col, offset },
       section('conflict_view', '课程详情',
         { id: 'clashes', type: 'text', label: `${days[col]}第 ${row + 1} 节 · 共 ${list.length} 门课` },
         button('back', '返回周课表')),
-      ...list.map((entry, i) => section('option_' + i, '',
-        button('pick_' + i, entry.name, [period(entry), entry.room, entry.teacher].filter(Boolean).join(' · ')))),
+      ...list.slice(offset, end).map((entry, i) => section('option_' + (i + offset), '',
+        button('pick_' + (i + offset), entry.name, [period(entry), entry.room, entry.teacher].filter(Boolean).join(' · ')))),
+      ...(list.length > conflictPageSize ? [section('paging', '',
+        ...(offset ? [button('previous_conflicts', '上一页')] : []),
+        ...(end < list.length ? [button('next_conflicts', '下一页')] : []))] : []),
     )
   }
   if (selected !== undefined) check(Number.isInteger(selected) && selected >= 0 && selected < list.length)
   const lesson = list[selected ?? 0]
   if (!lesson) return
   const custom = Object.prototype.hasOwnProperty.call(reply.custom, lesson.id) ? reply.custom[lesson.id] : undefined
-  return detail({ ...state, screen: 'detail', lesson, custom, conflict: selected === undefined ? undefined : { row, col } })
+  return detail({ ...state, screen: 'detail', lesson, custom, conflict: selected === undefined ? undefined : { row, col, offset } })
 }
 
 export function detail(view: Detail) {

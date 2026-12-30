@@ -1,12 +1,12 @@
-# 周课表与显示规则 · Dev 46
+# 周课表与显示规则 · Dev 47
 
 课表页由页面插件提供。使用学校课表时，先登录校园账号，给[上海电机学院适配器仓库](https://github.com/sh1roko516/SDJUPocket-Adapter-SDJU)的「教务课表 · 上海电机学院」`schedule.jwgl` 授予只读查询权限，再把它选为课表服务的课程来源。也可选用「本地课程」和「模拟教务课表」离线体验，无需真实教务账号。
 
 | 插件 | 提供的功能 | 需要选择的来源 |
 | --- | --- | --- |
-| [本地课程](local/main.ts) `schedule.local` 1.1.0 | `schedule.source@1`，每周重复的一门课 | 无 |
-| [课表服务](service/main.ts) `schedule.service` 1.2.0 | `schedule.service@1` 只读周课表，`schedule.workspace@1` 课表、日历与规则 | `schedule.source@1`，按顺序选择 1 至 3 个 |
-| [课表](page/main.ts) `page.schedule` 1.2.0 | 周网格、课程详情、日历和规则管理 | `schedule.workspace@1`，选 1 个 |
+| [本地课程](local/main.ts) `schedule.local` 1.2.0 | `schedule.source@1`，每周重复的一门课 | 无 |
+| [课表服务](service/main.ts) `schedule.service` 1.3.0 | `schedule.service@1` 只读周课表，`schedule.workspace@1` 课表、日历与规则 | `schedule.source@1`，按顺序选择 1 至 3 个 |
+| [课表](page/main.ts) `page.schedule` 1.3.0 | 周网格、课程详情、日历和规则管理 | `schedule.workspace@1`，选 1 个 |
 
 ## 快速体验
 
@@ -29,19 +29,21 @@
 
 ## 数据与交互契约
 
-页面由 [Dev 46 SDK](https://github.com/sh1roko516/SDJUPocket-SDK/tree/e6dbf042d34c8286219aeb8770fb72dbf356ad5a/platform-preview/typescript) 的通用 `pager`、`grid`、`menu`、`calendar`、`form`、标题栏操作与返回事件驱动。周网格默认七列五节，额外时段按需加行，重叠课程合并为同一个可点击单元格。地点在网格内只显示最后一段，课程详情保留完整地点。学校提供的实际起止时间优先。非标准时段会在网格内标出开始时间，同格多门课可点开分别查看。未提供起止时间的课程和新增自定义课程按标准节次显示。冲突、日期换算、视图切换和表单校验均由插件处理。页面不直接读取课程来源，也不持有存储权限。
+页面由 [Dev 47 SDK](https://github.com/sh1roko516/SDJUPocket-SDK/tree/66a00c8976b4042a6f02a7b24a320176e0d7d1df/platform-preview/typescript) 的通用 `pager`、`grid`、`menu`、`calendar`、`form`、标题栏操作与返回事件驱动。周网格默认七列五节，额外时段按需加行，重叠课程合并为同一个可点击单元格。地点在网格内只显示最后一段，课程详情保留完整地点。学校提供的实际起止时间优先。非标准时段会在网格内标出开始时间，同格多门课可点开分别查看。未提供起止时间的课程和新增自定义课程按标准节次显示。冲突、日期换算、视图切换和表单校验均由插件处理。页面不直接读取课程来源，也不持有存储权限。
 
-[SDK 工作区契约](https://github.com/sh1roko516/SDJUPocket-SDK/blob/e6dbf042d34c8286219aeb8770fb72dbf356ad5a/platform-preview/typescript/src/workspace.ts) 按 `op` 区分 `week`、`calendar`、`catalog`、`rules`、`save`、`toggle` 和 `delete`。课表服务通过 `ctx.activation()` 识别真实的表单提交或按钮操作，提交前复核页面读取的版本。配置或内容已变化时，需要回到当前周重新打开。只读消费者仍可通过 `schedule.service@1` 请求 `{"week":1}`，获取应用规则后的课表。
+[SDK 工作区契约](https://github.com/sh1roko516/SDJUPocket-SDK/blob/feat/live-schedule/platform-preview/typescript/src/workspace.ts) 按 `op` 区分 `week`、`calendar`、`catalog`、`rules`、`save`、`toggle` 和 `delete`。课表服务通过 `ctx.activation()` 识别真实的表单提交或按钮操作，提交前复核页面读取的版本。配置或内容已变化时，需要回到当前周重新打开。只读消费者仍可通过 `schedule.service@1` 请求 `{"week":1}`，获取应用规则后的课表。
 
 - **学期选择**　课程来源可在周回复中提供 `terms` 学期列表和 `counts` 全学期每日课次。工作区使用完整 `term` 标识学期。选中其他学期后先读取新学期，成功后它会成为此来源下次打开的默认项。切换来源后重新采用来源提供的默认学期。只读服务指定学期查询不覆盖工作区已选项。单学期旧版来源继续接收 `{"week":1}` 形式的请求。
+- **更新时间**　来源给出 `updatedAt` 时，课表按设备本地时间显示月日和时分。合并多个来源时取最早的采集时间。任一来源没有该信息时，不推测更新时间。
+- **规则备份**　参阅[本地规则导入导出](BACKUP.md)。原始课表和缓存不进入规则备份。
 - **周缓存**　服务使用 `local.storage` 分块保存合并后的原始课次。优先读当前来源配置对应的缓存，未命中或主动刷新时查询来源。缓存以 `ctx.sourceRevision()` 隔离来源、设置和账号变化。最多使用 9 个 2048 字节分块，容量不足时移除最早载入的整周。多学期来源刷新时更新整学期统计并清除该学期其他周的旧课次。没有统计时只为已读周标出课次。若只知道统计且有隐藏规则，待该周读取后再显示核实的每日课次。
 - **课程目录**　支持 `catalog` 的来源可在周回复中提供本学期原始课名。多个来源取并集，加入已读周的原始名称后排序，每次显示 12 条，最多 300 条。已隐藏和已修改的课程仍可按原名设置。旧来源不提供目录、或完整目录超出回复容量时，可选范围以已缓存的原始课次为准。服务保存 `targetName` 指定的整门课程规则之前会复核目录和版本。
 - **本地规则**　独立存储，按首周周一的日期区分学期。同一账号内切换来源仍保留规则，不覆盖原始数据。访客与各个账号各自保存规则和缓存。整门修改和隐藏按原始课名匹配，单次规则还核对星期、节次、原教师、地点和非标准起止时间。隐藏优先于修改，指定周次的修改优先于整门修改。每学期最多 12 条规则，合计不超过 3900 个 UTF-8 字节。规则存储共 4 个 2048 字节分块。清除课表服务的数据会删除该插件保存的缓存与规则。
-- **容量恢复**　每周至多 20 次课，单次服务回复最多 4096 个 UTF-8 字节。若调整来源后超出限制，可从错误页进入规则管理，逐步停用或删除自定义课程，也可调整课程来源后重试。
+- **容量恢复**　每周至多 35 次课，单次服务回复最多 12,288 个 UTF-8 字节。超过 20 门课程同一时间冲突时，点单元格后可翻页查看全部冲突。手动运行的文本预览在达到 32 行或 4096 个 UTF-8 字节前提示剩余课次。若调整来源后超出限制，可从错误页进入规则管理，逐步停用或删除自定义课程，也可调整课程来源后重试。
 
 ## 构建与验证
 
-需要 Node.js 20.11+、npm、Python 3.10+ 和支持 Dev 46 的 SDK。默认将 SDK 与本仓库放在同一层。自定义位置时将 `SDJU_COMPONENT_SDK` 指向 SDK 根目录，并调整 npm 和 Python 命令。正式组件目录的 `sdk-revision` 仅供正式组件构建使用。
+需要 Node.js 20.11+、npm、Python 3.10+ 和支持 Dev 47 的 SDK。默认将 SDK 与本仓库放在同一层。自定义位置时将 `SDJU_COMPONENT_SDK` 指向 SDK 根目录，并调整 npm 和 Python 命令。正式组件目录的 `sdk-revision` 仅供正式组件构建使用。
 
 在本仓库根目录执行。已安装 SDK 开发依赖时可跳过第一行。
 
@@ -51,7 +53,7 @@ node platform-preview/schedule/build.mjs
 python -B ../SDJUPocket-SDK/platform-preview/plugin.py check dist/schedule/schedule.local.sdplugin
 python -B ../SDJUPocket-SDK/platform-preview/plugin.py check dist/schedule/schedule.service.sdplugin
 python -B ../SDJUPocket-SDK/platform-preview/plugin.py check dist/schedule/page.schedule.sdplugin
-node --test platform-preview/schedule/test.mjs platform-preview/schedule/page.test.mjs platform-preview/schedule/service.test.mjs
+node --test platform-preview/schedule/test.mjs platform-preview/schedule/page.test.mjs platform-preview/schedule/service.test.mjs platform-preview/schedule/backup.test.mjs
 ```
 
 [构建脚本](build.mjs) 将三个独立的未签名安装包写入 `dist/schedule/<插件 ID>.sdplugin`，同时在 `dist/schedule/<插件 ID>/` 下生成可读的 `main.js` 和 `manifest.json`。测试直接加载编译产物，覆盖选源、试读、课程合并、缓存、冲突提示、翻周、日历跳转、规则编辑及返回路径。

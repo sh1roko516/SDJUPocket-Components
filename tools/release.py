@@ -17,6 +17,7 @@ SDK = Path(os.getenv("SDJU_COMPONENT_SDK", ROOT.parent / "SDJUPocket-SDK")).reso
 PIN = "05a15d7af81ac7dc5f6ede5ec42ede6756312c39b8ec2337a0bd1fdebaa4cccd"
 # The bundled catalog keeps its original identity even when tests substitute a future publisher.
 BUNDLED_PIN = PIN
+HOST_API = 6
 METADATA = ROOT / "catalog.properties"
 # Catalog 2 was distributed as a preview. 3 was reserved for an offline draft.
 FIRST_RELEASE = 4
@@ -144,6 +145,33 @@ def verify(raw, packages, reference, fingerprint=PIN):
     require(int(body["issuedAtMillis"]) <= now < int(body["expiresAtMillis"]), "Catalog is not current")
     check_snapshot(body, proof, packages, reference, fingerprint)
     return body
+
+
+def sdk_preflight(sdk, packages, raw, reference):
+    """Re-read the staged archives with the public SDK before assembling a current release."""
+    # The SDK resolves package names relative to the index, including when CI used stdin.
+    with tempfile.NamedTemporaryFile(dir=packages, suffix=".json", delete=False) as file:
+        file.write(raw)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(sdk / "sdplugin"), "preflight", file.name,
+             "--fingerprint", PIN, "--host-api", str(HOST_API), "--json"],
+            capture_output=True, encoding="utf-8", timeout=120,
+        )
+    finally:
+        Path(file.name).unlink()
+    require(result.returncode == 0, f"SDK preflight failed: {result.stderr.strip()}")
+    report = json.loads(result.stdout, object_pairs_hook=unique)
+    require(report["signed"] and report["pinned"] and report["fingerprint"] == PIN,
+            "SDK did not confirm the official signing identity")
+    require(report["compatible"] and report["hostApi"] == HOST_API,
+            "SDK did not confirm host compatibility")
+    require(report["source"] == reference["source"] and report["sequence"] == reference["sequence"],
+            "SDK checked a different catalog")
+    fields = ("id", "channel", "version", "file", "sha256")
+    expected = [{key: row[key] for key in fields} for row in reference["entries"]]
+    actual = [{key: row[key] for key in fields} for row in report["entries"]]
+    require(actual == expected, "SDK checked different packages")
 
 
 def previous_catalog(sequence, previous):
@@ -327,8 +355,10 @@ def assemble(sdk, out, raw=None, previous=None):
             with previous.open("rb") as file:
                 check_snapshot(*parse(file.read(256 * 1024 + 1)), folder, reference, PIN)
         else:
-            current = reference if raw is None else verify(raw, folder, reference)
+            current = reference if raw is None else verify(raw, folder, reference, fingerprint=PIN)
             check_candidate(current, previous)
+            if raw is not None:
+                sdk_preflight(sdk, folder, raw, reference)
 
         target.mkdir(parents=True, exist_ok=True)
         assets = {path.name: path for path in folder.iterdir()}

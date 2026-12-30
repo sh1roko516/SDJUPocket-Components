@@ -1,6 +1,5 @@
 """Build from the pinned SDK. Exercise verification with an ephemeral, never-trusted signer."""
 import base64
-from functools import partial
 import hashlib
 import json
 import subprocess
@@ -148,15 +147,14 @@ class ComponentTests(unittest.TestCase):
                 pin = hashlib.sha256(release.decode(proof[0])).hexdigest()
                 with patch.object(release, "METADATA", metadata), patch.object(release, "PIN", pin):
                     expired = int(body["expiresAtMillis"]) * 1_000_000
-                    with patch.object(release.time, "time_ns", return_value=expired):
+                    with (patch.object(release.time, "time_ns", return_value=expired),
+                          patch.object(release, "sdk_preflight", side_effect=AssertionError("historical rebuild"))):
                         target = release.assemble(self.sdk, Path(tmp), previous=previous)
                     self.assertEqual({row["file"] for row in body["entries"]}, {p.name for p in target.iterdir()})
 
                     # Even a current, properly signed index cannot be published again.
-                    verifier = partial(release.verify, fingerprint=pin)
-                    with patch.object(release, "verify", wraps=verifier):
-                        with self.assertRaisesRegex(ValueError, "bundled preview|earlier release"):
-                            release.assemble(self.sdk, Path(tmp), raw, previous)
+                    with self.assertRaisesRegex(ValueError, "bundled preview|earlier release"):
+                        release.assemble(self.sdk, Path(tmp), raw, previous)
                     self.assertFalse((target / "index.json").exists())
 
                     metadata.write_text(content.replace("review=", "review=changed "), encoding="utf-8")
@@ -215,18 +213,42 @@ class ComponentTests(unittest.TestCase):
 
     def test_assemble_writes_only_verified_assets_and_rechecks_existing_index(self):
         # Use the verified preview as a fixed history fixture, even when the live sequence advances.
-        verifier = partial(release.verify, fingerprint=self.fingerprint)
-        with (tempfile.TemporaryDirectory() as tmp, patch.object(release, "verify", wraps=verifier) as verify,
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(release, "PIN", self.fingerprint),
+              patch.object(release, "verify", wraps=release.verify) as verify,
+              patch.object(release, "sdk_preflight", wraps=release.sdk_preflight) as preflight,
               patch.object(release, "previous_catalog", return_value=self.preview)):
             target = release.assemble(self.sdk, Path(tmp), self.demo)
+            preflight.assert_called_once()
+            self.assertEqual(self.demo, preflight.call_args.args[2])
             expected = {path.name: path.read_bytes() for path in self.folder.iterdir()}
             expected["index.json"] = self.demo
             self.assertEqual(expected, {path.name: path.read_bytes() for path in target.iterdir()})
+            self.assertEqual(target, release.assemble(self.sdk, Path(tmp)))
+            self.assertEqual(2, preflight.call_count)
             with patch.object(release.time, "time_ns", return_value=int(self.body["expiresAtMillis"]) * 1_000_000):
                 with self.assertRaisesRegex(ValueError, "not current"):
                     release.assemble(self.sdk, Path(tmp))
-            self.assertEqual(2, verify.call_count)
+            self.assertEqual(3, verify.call_count)
             self.assertEqual(expected, {path.name: path.read_bytes() for path in target.iterdir()})
+
+    def test_sdk_rejects_untrusted_publisher_and_wrong_staged_bytes(self):
+        with self.assertRaisesRegex(ValueError, "SDK preflight failed"):
+            release.sdk_preflight(self.sdk, self.folder, self.demo, self.reference)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(release, "PIN", self.fingerprint):
+            for path in self.folder.iterdir():
+                (Path(tmp) / path.name).write_bytes(path.read_bytes())
+            changed = self.reference["entries"][-1]["file"]
+            (Path(tmp) / changed).write_bytes(b"wrong archive")
+            with self.assertRaisesRegex(ValueError, "SDK preflight failed"):
+                release.sdk_preflight(self.sdk, Path(tmp), self.demo, self.reference)
+            self.assertEqual({p.name for p in self.folder.iterdir()}, {p.name for p in Path(tmp).iterdir()})
+
+    def test_unsupported_host_cannot_write_release_assets(self):
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(release, "PIN", self.fingerprint),
+              patch.object(release, "HOST_API", 5), patch.object(release, "previous_catalog", return_value=self.preview)):
+            with self.assertRaisesRegex(ValueError, "SDK preflight failed"):
+                release.assemble(self.sdk, Path(tmp), self.demo)
+            self.assertEqual([], list(Path(tmp).iterdir()))
 
     def test_conflicting_or_extra_asset_cannot_be_overwritten_or_shipped(self):
         for name in ("obsolete.sdplugin", self.reference["entries"][1]["file"]):

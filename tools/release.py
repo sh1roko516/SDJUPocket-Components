@@ -17,7 +17,7 @@ SDK = Path(os.getenv("SDJU_COMPONENT_SDK", ROOT.parent / "SDJUPocket-SDK")).reso
 PIN = "05a15d7af81ac7dc5f6ede5ec42ede6756312c39b8ec2337a0bd1fdebaa4cccd"
 # The bundled catalog keeps its original identity even when tests substitute a future publisher.
 BUNDLED_PIN = PIN
-HOST_API = 6
+HOST_API = 7
 METADATA = ROOT / "catalog.properties"
 # Catalog 2 was distributed as a preview. 3 was reserved for an offline draft.
 FIRST_RELEASE = 4
@@ -304,6 +304,10 @@ def changes(old, current, bundled):
 
 
 def check_candidate(current, previous):
+    # Fail before requesting a signature. Historical reproductions never enter this path.
+    for row in current["entries"]:
+        require(row["status"] != "active" or row["apiMin"] <= HOST_API,
+                f"{row['id']} requires API {row['apiMin']}, target host supports API {HOST_API}")
     old = previous_catalog(current["sequence"], previous)
     bundled = old if current["sequence"] == FIRST_RELEASE else previous_catalog(FIRST_RELEASE, None)
     return changes(old, current, bundled)

@@ -2,8 +2,8 @@
   "format": 6,
   "kind": "extension",
   "id": "page.schedule",
-  "name": "课表预览",
-  "version": "1.0.0",
+  "name": "课表",
+  "version": "1.1.0",
   "entry": "main.js",
   "execution": "page@1",
   "dependencies": {},
@@ -11,9 +11,9 @@
   "requests": [],
   "settings": [],
   "inputs": [
-    { "capability": "schedule.service@1", "title": "课表服务", "mode": "single" }
+    { "capability": "schedule.workspace@1", "title": "课表服务", "mode": "single" }
   ],
   "samples": [],
-  "requires": ["schedule.service@1"],
+  "requires": ["schedule.workspace@1"],
   "provides": []
 }

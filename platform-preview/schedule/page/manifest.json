@@ -3,7 +3,7 @@
   "kind": "extension",
   "id": "page.schedule",
   "name": "课表",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "entry": "main.js",
   "execution": "page@1",
   "dependencies": {},
@@ -14,8 +14,9 @@
     { "capability": "schedule.workspace@1", "title": "课表服务", "mode": "single" }
   ],
   "samples": [
-    { "capability": "local.overview@1", "preview": "今日课程、上课时间与地点，沿用课表服务和本地规则" }
+    { "capability": "local.overview@1", "preview": "今日课程、上课时间与地点，沿用课表服务和本地规则" },
+    { "capability": "local.reminders@1", "preview": "未来 24 小时的课程、开始时间、上课地点和冲突提示" }
   ],
   "requires": ["schedule.workspace@1"],
-  "provides": ["local.overview@1"]
+  "provides": ["local.overview@1", "local.reminders@1"]
 }

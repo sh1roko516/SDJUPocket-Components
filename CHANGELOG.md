@@ -2,6 +2,10 @@
 
 ## 未发布
 
+### 表格导入兼容检查
+
+- 发行工具使用 SDK 0.10.0，预检目标升级到宿主 API 8。现有三份组件沿用原始 API 范围、权限与文件内容。列名映射模板由 SDK 单独提供示例，未加入官方目录。
+
 ### 考试摘要 0.1.0
 
 - 新增独立的 `exam-summary-0.1.0.sdplugin`，要求宿主 API 7，与社区插件使用同一个 `examSummary` 节点和 `academic.exams.summary.read` 权限。原有 `academic.exams.read` 权限保持原范围。

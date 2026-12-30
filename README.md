@@ -26,11 +26,11 @@
 
 ## 在本地构建
 
-需要 Python 3.10+、JDK 17+ 和 Git。将 SDK 独立克隆到本仓库的同级目录，检出 [sdk-revision](sdk-revision) 中固定的 SDK 0.9.0 提交。使用已有 SDK 工作区时，建议单独创建一个工作树以免影响自己的开发分支。
+需要 Python 3.10+、JDK 17+ 和 Git。将 SDK 独立克隆到本仓库的同级目录，检出 [sdk-revision](sdk-revision) 中固定的 SDK 0.10.0 提交。使用已有 SDK 工作区时，建议单独创建一个工作树以免影响自己的开发分支。
 
 ```sh
 git clone https://github.com/sh1roko516/SDJUPocket-SDK.git ../SDJUPocket-SDK
-git -C ../SDJUPocket-SDK switch --detach 7f91c176c1ee571899209c7839b574c4f7deb20a
+git -C ../SDJUPocket-SDK switch --detach 62d3268290e1e9bd12adb0d3873ea37ca438b81c
 python -B tools/release.py build
 python -B -m unittest discover -s tools -v
 ```
@@ -57,7 +57,7 @@ python -B tools/release.py plan
 python -B tools/release.py plan --json
 ```
 
-当前从目录 2 升到目录 4，报告按组件 ID 和渠道对照版本、上下架状态、最低 API、权限增减、文件名和摘要。课业速览 0.1.1 升到 0.1.2 后未增加权限，允许保留上一版回退。一周课程要求 API 6，申请 `schedule.week.read`。考试摘要要求 API 7，单独申请 `academic.exams.summary.read`。只支持 API 6 的宿主仍可使用前两个组件。`plan` 和 `build` 会检查所有上架条目的最低 API，要求不超过本仓的目标宿主 API 7。原样复现已发行的历史包不受此项限制。同一组件各渠道的撤回和最低安全版本共同生效。
+当前从目录 2 升到目录 4，报告按组件 ID 和渠道对照版本、上下架状态、最低 API、权限增减、文件名和摘要。课业速览 0.1.1 升到 0.1.2 后未增加权限，允许保留上一版回退。一周课程要求 API 6，申请 `schedule.week.read`。考试摘要要求 API 7，单独申请 `academic.exams.summary.read`。只支持 API 6 的宿主仍可使用前两个组件。`plan` 和 `build` 会检查所有上架条目的最低 API，要求不超过本仓的目标宿主 API 8。原样复现已发行的历史包不受此项限制。同一组件各渠道的撤回和最低安全版本共同生效。
 
 | JSON 字段 | 审阅要点 |
 | --- | --- |
@@ -92,7 +92,7 @@ python -B tools/release.py verify --index dist/signed-5.json --previous dist/cat
 
 即使上次目录已过期，历史限制仍然有效。验证工具会拒绝改名换源、漏掉旧渠道、降低安全版本下限、遗漏撤回、篡改同版本内容、回退签发时间或降低组件版本。普通下架请显式标注 `delisted`，安全撤回使用 `revoked`，并保留已撤回版本或提高安全下限。
 
-签后运行 `verify` 时，工具先核对官方签名、仓库元数据与历史限制，再自动调用 SDK 0.9.0 的 `sdplugin preflight`。预检使用固定的官方公钥指纹和目标宿主 API 7，在临时目录逐一读取真实安装包，验证签名、摘要、清单和兼容范围。任一步骤失败都不会写入发行目录。通过文件传入签名索引和工作流通过标准输入传入索引使用相同的检查，命令成功时仅输出目录标签。
+签后运行 `verify` 时，工具先核对官方签名、仓库元数据与历史限制，再自动调用 SDK 0.10.0 的 `sdplugin preflight`。预检使用固定的官方公钥指纹和目标宿主 API 8，在临时目录逐一读取真实安装包，验证签名、摘要、清单和兼容范围。任一步骤失败都不会写入发行目录。通过文件传入签名索引和工作流通过标准输入传入索引使用相同的检查，命令成功时仅输出目录标签。
 
 4. 验证通过后，`dist/catalog-<序号>/` 同时包含签名索引和全部组件包。工具会先在临时目录重建。若目标目录已含签名索引，会重新验签并检查有效期，遇到冲突包、额外文件或不同索引时停止，保留原文件。要对外发行，在本仓库使用已登录且有工作流权限的 GitHub CLI 执行下列命令，以目录 4 为例。只提交公开的签名索引，工作流不接收私钥。
 

@@ -17,7 +17,7 @@ SDK = Path(os.getenv("SDJU_COMPONENT_SDK", ROOT.parent / "SDJUPocket-SDK")).reso
 PIN = "05a15d7af81ac7dc5f6ede5ec42ede6756312c39b8ec2337a0bd1fdebaa4cccd"
 # The bundled catalog keeps its original identity even when tests substitute a future publisher.
 BUNDLED_PIN = PIN
-HOST_API = 7
+HOST_API = 8
 METADATA = ROOT / "catalog.properties"
 # Catalog 2 was distributed as a preview. 3 was reserved for an offline draft.
 FIRST_RELEASE = 4

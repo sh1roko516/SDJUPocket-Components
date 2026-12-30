@@ -1,0 +1,21 @@
+{
+  "format": 6,
+  "kind": "extension",
+  "id": "page.selection",
+  "name": "模拟选课",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "execution": "page@1",
+  "dependencies": { "school.sdju": "1.0.0" },
+  "permissions": ["school.query", "school.action"],
+  "requests": [
+    { "provider": "school.sdju", "session": "sdju.jwgl.session@1", "operation": "demo.selection.read" },
+    { "provider": "school.sdju", "session": "sdju.jwgl.session@1", "operation": "demo.selection.add", "mode": "action" },
+    { "provider": "school.sdju", "session": "sdju.jwgl.session@1", "operation": "demo.selection.drop", "mode": "action" }
+  ],
+  "settings": [],
+  "inputs": [],
+  "samples": [],
+  "requires": [],
+  "provides": []
+}

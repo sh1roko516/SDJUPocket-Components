@@ -42,6 +42,27 @@ python ../SDJUPocket-SDK/sdk/sdplugin build compat/study-day-0.1.1 --out-dir dis
 
 [旧版基线](compat/study-day-0.1.1) 保留了 [preview-v1](https://github.com/sh1roko516/SDJUPocket-Components/tree/preview-v1) 中 0.1.1 的原始输入，重建结果必须与已分发的 2231 字节包逐字节一致。该目录不参与新版本发行。
 
+## 在签名前预演更新
+
+固定 SDK 后，在组件仓库根目录运行下面任一命令。演练仅使用临时目录和本地文件，核对历史目录签名，重新构建所有包，并执行与新发行相同的版本和撤回检查。无需私钥，不写入 `dist/`，不生成可发行的签名索引。
+
+```sh
+python -B tools/release.py plan
+python -B tools/release.py plan --json
+```
+
+当前从目录 2 升到目录 4，报告按组件 ID 和渠道对照版本、上下架状态、最低 API、权限增减、文件名和摘要。课业速览 0.1.1 升到 0.1.2 后未增加权限，允许保留上一版回退。新加入的一周课程要求 API 6，申请 `schedule.week.read`。同一组件各渠道的撤回和最低安全版本共同生效。
+
+| JSON 字段 | 审阅要点 |
+| --- | --- |
+| `entries[].action` | `add`、`upgrade`、`keep` 表示渠道新增、版本提升、版本不变。续签或下架也可能保留原版本，请同时检查 `fromStatus`、`status`、`reason`。 |
+| `entries[].rollback` | `eligible` 表示从该渠道上一版本升级时，目录仍允许退回旧包。设备还须保有这个包。`revoked`、`below-minimum` 表示旧版本已被禁用。`null` 表示没有可比较的升级。 |
+| `bundled[].restriction` | 单独评估应用内置的课业速览 0.1.1。`null` 表示目录允许恢复。除版本禁用外，所在渠道下架或撤回也会关闭内置恢复入口。 |
+
+同一组件从预览渠道推广到稳定渠道时，在 `catalog.properties` 中保留两条记录，分别填写 `channel=preview` 和 `channel=stable`。若版本和内容相同，可指向同一个文件，两个条目的 API、权限和摘要仍分别核对。
+
+从下一次发行开始，须通过 `--previous` 指定最近正式发布的签名索引。离线工具能核对索引签名和文件名中的序号，需由维护者确认它是最新正式版本。演练拒绝重复发行同序号。仅复现旧包可使用 `build`。
+
 ## 维护与发行
 
 1. 修改 `components/<名称>/`，每次内容变更都要提升组件版本。运行 `sdplugin build` 核对新包摘要。将版本化文件名、摘要、权限、时间戳和变更说明写入 `catalog.properties`。总序号 `sequence` 严格递增，不得重用旧标签。目录续签时也必须提高序号，未变更的组件保持原版本和摘要。更新时保留原渠道、作者和安全撤回记录。
@@ -57,6 +78,7 @@ python -B tools/release.py verify --index dist/signed-4.json
 
 ```sh
 gh release download catalog-4 --pattern index.json --output dist/catalog-4.json
+python -B tools/release.py plan --previous dist/catalog-4.json
 python -B tools/release.py build --previous dist/catalog-4.json
 java ../SDJUPocket-SDK/sdk/catalog/SignCatalog.java catalog.properties dist/catalog-5 dist/signed-5.json /path/to/publisher.catalog.p12
 python -B tools/release.py verify --index dist/signed-5.json --previous dist/catalog-4.json

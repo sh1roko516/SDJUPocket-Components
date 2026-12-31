@@ -1,0 +1,20 @@
+{
+  "format": 4,
+  "kind": "extension",
+  "id": "academic.service",
+  "name": "考试与成绩服务",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "execution": "service@1",
+  "dependencies": {},
+  "permissions": [],
+  "settings": [],
+  "inputs": [
+    { "capability": "academic.source@1", "title": "教务来源", "mode": "single" }
+  ],
+  "samples": [
+    { "capability": "academic.records@1", "preview": "按考试状态或学期查看教务记录，保留考试须知、课程明细和学期绩点" }
+  ],
+  "requires": ["academic.source@1"],
+  "provides": ["academic.records@1"]
+}

@@ -1,0 +1,19 @@
+{
+  "format": 6,
+  "kind": "extension",
+  "id": "page.academic",
+  "name": "考试与成绩",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "execution": "page@1",
+  "dependencies": {},
+  "permissions": [],
+  "requests": [],
+  "settings": [],
+  "inputs": [
+    { "capability": "academic.records@1", "title": "考试与成绩服务", "mode": "single" }
+  ],
+  "samples": [],
+  "requires": ["academic.records@1"],
+  "provides": []
+}
